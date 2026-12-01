@@ -465,7 +465,8 @@ to `b.dependency`. Selecting a backend enables TLS unless `.tls = false` is expl
 
 Clients trust only
 the supplied PEM CA bundle; system roots are not searched. DNS targets use hostname
-verification and SNI; with OpenSSL, IPv4 literals verify the IP SAN without SNI. TLS 1.2 or newer and ALPN `h2` are mandatory. TLS 1.2 is limited
+verification and SNI. Both TLS backends verify literal addresses against IP SANs
+without sending SNI. TLS 1.2 or newer and ALPN `h2` are mandatory. TLS 1.2 is limited
 to ECDHE AEAD suites, while TLS 1.3 uses its AES-GCM and ChaCha20-Poly1305 suites, matching
 the HTTP/2 cipher profile. The default handshake timeout is ten seconds.
 
