@@ -124,24 +124,16 @@ def download(url, destination):
         time.sleep(2**attempt)
 
 
-def unused_ci_protoc(dep):
+def lazy_protoc_platform(dep):
     protoc = re.fullmatch(
         r"https://github\.com/protocolbuffers/protobuf/releases/download/"
         r"v([^/]+)/protoc-\1-([^/]+)\.zip",
         dep["url"],
     )
-    return (
-        dep.get("lazy", False)
-        and protoc is not None
-        and protoc[2]
-        not in {
-            "linux-x86_64",
-            "linux-aarch_64",
-        }
-    )
+    return protoc[2] if dep.get("lazy") and protoc else None
 
 
-def prepare(root, store, *, linux_ci=False, reuse_from=None):
+def prepare(root, store, *, ci_protoc_dir=None, reuse_from=None):
     store.mkdir(parents=True, exist_ok=True)
     visited = set()
     with tempfile.TemporaryDirectory(prefix="verify-", dir=store) as temporary:
@@ -160,7 +152,10 @@ def prepare(root, store, *, linux_ci=False, reuse_from=None):
                 digest = dep["hash"]
                 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]+", digest):
                     raise ValueError(f"invalid package hash: {digest}")
-                if linux_ci and unused_ci_protoc(dep):
+                platform = (
+                    lazy_protoc_platform(dep) if ci_protoc_dir is not None else None
+                )
+                if platform and platform not in {"linux-x86_64", "linux-aarch_64"}:
                     continue
                 if digest in visited:
                     continue
@@ -169,7 +164,9 @@ def prepare(root, store, *, linux_ci=False, reuse_from=None):
                     digest + (".zip" if dep["url"].endswith(".zip") else ".tar.gz")
                 )
                 candidate = archive
-                if not archive.exists():
+                if platform:
+                    candidate = ci_protoc_dir / (platform + ".zip")
+                elif not archive.exists():
                     candidate = temporary / archive.name
                     if reuse_from is not None and (reuse_from / archive.name).is_file():
                         shutil.copyfile(reuse_from / archive.name, candidate)
@@ -194,7 +191,7 @@ def prepare(root, store, *, linux_ci=False, reuse_from=None):
                     raise ValueError(
                         f"package hash mismatch: expected {digest}, got {actual}"
                     )
-                if candidate != archive:
+                if candidate != archive and not platform:
                     candidate.replace(archive)
                 nested = source / "build.zig.zon"
                 if nested.exists():
@@ -223,14 +220,14 @@ if __name__ == "__main__":
         help="reuse and verify pinned source archives from a previous run",
     )
     parser.add_argument(
-        "--linux-ci",
-        action="store_true",
-        help="only prepare lazy protoc binaries for the two Linux CI hosts",
+        "--ci-protoc-dir",
+        type=Path,
+        help="use setup-protoc distributions for the two Linux CI hosts",
     )
     args = parser.parse_args()
     prepare(
         args.root.resolve(),
         args.store.resolve(),
-        linux_ci=args.linux_ci,
+        ci_protoc_dir=args.ci_protoc_dir,
         reuse_from=args.reuse_from,
     )

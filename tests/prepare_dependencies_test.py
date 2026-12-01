@@ -94,6 +94,38 @@ class ClosureTest(unittest.TestCase):
                 return f'.{name} = .{{ .url = "{archive.as_uri()}", .hash = "{digest}", .lazy = true }},'
 
             leaf_hash, leaf_archive = package("leaf")
+            # Use the same files as the Zig package, repacked as setup-protoc output.
+            distributions = root / "protoc"
+            distributions.mkdir()
+            host_zip = distributions / "linux-x86_64.zip"
+            shutil.make_archive(str(host_zip.with_suffix("")), "zip", root / "leaf")
+            protoc_project = root / "protoc-project"
+            protoc_project.mkdir()
+            release = (
+                "https://github.com/protocolbuffers/protobuf/releases/download/v36.2"
+            )
+            (protoc_project / "build.zig.zon").write_text(
+                ".{ .dependencies = .{"
+                f'.win = .{{ .url = "{release}/protoc-36.2-win64.zip", .hash = "absent", .lazy = true }},'
+                f'.linux = .{{ .url = "{release}/protoc-36.2-linux-x86_64.zip", .hash = "{leaf_hash}", .lazy = true }}'
+                "} }"
+            )
+            with patch.object(
+                deps, "download", side_effect=AssertionError("unexpected network")
+            ):
+                protoc_store = root / "protoc-store"
+                deps.prepare(protoc_project, protoc_store, ci_protoc_dir=distributions)
+                self.assertEqual(
+                    [p.name for p in (protoc_store / "p").iterdir()],
+                    [leaf_hash + ".tar.gz"],
+                )
+                shutil.make_archive(
+                    str(host_zip.with_suffix("")), "zip", root / "leaf", "payload"
+                )
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    deps.prepare(
+                        protoc_project, protoc_store, ci_protoc_dir=distributions
+                    )
             parent_hash, parent_archive = package(
                 "parent", entry("leaf", leaf_hash, leaf_archive)
             )
@@ -141,7 +173,7 @@ class ClosureTest(unittest.TestCase):
 
 
 class ManifestTest(unittest.TestCase):
-    def test_linux_ci_only_skips_unused_lazy_protoc_binaries(self):
+    def test_only_lazy_protoc_releases_identify_a_host_platform(self):
         release = "https://github.com/protocolbuffers/protobuf/releases/download/v36.2"
         for host in (
             "linux-x86_64",
@@ -151,13 +183,12 @@ class ManifestTest(unittest.TestCase):
             "linux-x86_32",
         ):
             dep = {"url": f"{release}/protoc-36.2-{host}.zip", "lazy": True}
-            self.assertEqual(
-                deps.unused_ci_protoc(dep),
-                host not in {"linux-x86_64", "linux-aarch_64"},
+            self.assertEqual(deps.lazy_protoc_platform(dep), host)
+            self.assertIsNone(deps.lazy_protoc_platform(dict(dep, lazy=False)))
+        self.assertIsNone(
+            deps.lazy_protoc_platform(
+                {"url": f"{release}/other-win64.zip", "lazy": True}
             )
-            self.assertFalse(deps.unused_ci_protoc(dict(dep, lazy=False)))
-        self.assertFalse(
-            deps.unused_ci_protoc({"url": f"{release}/other-win64.zip", "lazy": True})
         )
 
     def test_unsupported_fields_fail_closed(self):

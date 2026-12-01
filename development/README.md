@@ -26,8 +26,10 @@ jobs. `mise run prepare-dependencies` walks the pinned manifest closure, includi
 lazy packages and all protoc platforms, downloads archives with bounded retries
 for transient network failures, and verifies each package with `zig fetch` on its
 extracted contents. Hash mismatches and permanent HTTP errors fail immediately.
-The default command verifies all platforms. CI passes `--linux-ci` to the script
-to include only x86_64 and ARM64 Linux binaries for lazy protoc dependencies.
+The default command verifies all platforms. CI installs protoc with
+`arduino/setup-protoc` on x86_64 and ARM64 Linux. The preparation job imports
+both distributions with `--ci-protoc-dir`, checks their Zig package hashes,
+and supplies them to downstream builds without another protoc download.
 Other packages still follow the full manifest closure.
 
 The preparation job checks a fresh build with zio, TLS, and gperftools in a network
