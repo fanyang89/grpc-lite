@@ -112,7 +112,7 @@ feature decisions remain in [AGENTS.md](../AGENTS.md).
 2. Run `mise install` and `mise run bootstrap` for the selected checkout.
    `mise.toml` and `build.zig.zon` currently select **Zig 0.17.0**; this is the
    tested toolchain, not a promise that all later Zig releases work. Native
-   transport execution requires Linux x86_64/ARM64, IPv4, and permitted
+   transport execution requires Linux x86_64/ARM64, IP sockets, and permitted
    `io_uring`. A sandbox denial is a failure, not a passing/skipped consumer.
 3. Re-resolve the Zig package URL/hash using Zig's normal verified dependency
    workflow. Rebuild downstream code from its public imports; do not edit shared

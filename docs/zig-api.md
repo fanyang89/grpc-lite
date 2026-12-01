@@ -20,7 +20,7 @@ exports, toolchain constraints, and ownership/error regression fixtures.
 
 ## Runtime and Channels
 
-IPv4 literals require no global setup. Hostname targets use c-ares and require a Runtime
+IPv4 and bracketed IPv6 literals require no global setup. Hostname targets use c-ares and require a Runtime
 initialized before the application creates threads. The Runtime must outlive every
 Channel that references it.
 
@@ -293,7 +293,7 @@ server.wait();
 
 `reactor_count` defaults to one. Larger values create independent Linux reactor threads,
 listeners, HTTP/2 sessions, connection state, deadline heaps, and write pools. Listeners
-share the IPv4 port with `SO_REUSEPORT`; each connection and all its streams remain on one
+share the listener port with `SO_REUSEPORT`; each connection and all its streams remain on one
 reactor. Multi-core scaling therefore needs multiple client connections or Channels.
 
 Server transport admission is finite by default:

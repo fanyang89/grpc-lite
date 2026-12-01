@@ -465,7 +465,7 @@ pub const Channel = struct {
         );
         fast_clock.warmup(syncIo());
         const parsed = try parseTarget(target);
-        const literal_address = std.Io.net.IpAddress.parse(parsed.host, parsed.port) catch null;
+        const literal_address = parsed.literal_address;
         if (literal_address == null) {
             const runtime = options.runtime orelse return error.RuntimeRequired;
             if (!runtime.isInitialized()) return error.RuntimeNotInitialized;
@@ -4228,20 +4228,22 @@ fn copyMetadata(destination: *metadata.Metadata, source: *const metadata.Metadat
     for (source.items()) |entry| try destination.append(entry.key, entry.value);
 }
 
-fn parseTarget(target: []const u8) !struct { host: []const u8, port: u16 } {
+fn parseTarget(target: []const u8) !struct { host: []const u8, port: u16, literal_address: ?std.Io.net.IpAddress } {
     const separator = std.mem.lastIndexOfScalar(u8, target, ':') orelse return error.InvalidTarget;
     var host = target[0..separator];
     if (host.len == 0) return error.InvalidTarget;
-    if (host[0] == '[') {
+    const bracketed = host[0] == '[';
+    if (bracketed) {
         if (host.len < 3 or host[host.len - 1] != ']') return error.InvalidTarget;
         host = host[1 .. host.len - 1];
-        _ = std.Io.net.IpAddress.parseIp6(host, 0) catch return error.InvalidTarget;
     } else if (std.mem.indexOfAny(u8, host, ":[]%") != null) {
         return error.InvalidTarget;
     }
     const port = std.fmt.parseInt(u16, target[separator + 1 ..], 10) catch return error.InvalidTarget;
     if (port == 0) return error.InvalidTarget;
-    return .{ .host = host, .port = port };
+    const address = @import("ip_address.zig").parse(host, port) catch null;
+    if (bracketed and (address == null or address.? != .ip6)) return error.InvalidTarget;
+    return .{ .host = host, .port = port, .literal_address = address };
 }
 
 fn validateTransportOptions(initial_stream_window_size: u32, high: usize, low: usize) !void {
@@ -7153,6 +7155,11 @@ test "target parsing" {
     const hostname = try parseTarget("localhost:80");
     try std.testing.expectEqualStrings("localhost", hostname.host);
     _ = try parseTarget("[::ffff:127.0.0.1]:80");
+    const mapped = try parseTarget("[::ffff:7f00:1]:80");
+    try std.testing.expectEqual((try parseTarget("[::ffff:127.0.0.1]:80")).literal_address, mapped.literal_address);
+    _ = try parseTarget("[64:ff9b::192.0.2.1]:80");
+    try std.testing.expectError(error.InvalidTarget, parseTarget("[1:2:3:4:5:6:7::8]:80"));
+    try std.testing.expectError(error.InvalidTarget, parseTarget("[::1\x00suffix]:80"));
     for ([_][]const u8{
         "::1:50051",         "[::1]",          "[::1:50051",    "::1]:50051",
         "[localhost]:80",    "[127.0.0.1]:80", "[]:80",         "[:::]:80",

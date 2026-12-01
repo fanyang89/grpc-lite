@@ -2454,7 +2454,7 @@ fn setupLoop(server: *Impl) StartupError!void {
         if (server.listener_initialized) closeFd(server.listener.fd);
     }
 
-    const address = std.Io.net.IpAddress.parse(server.host, server.configured_port) catch return error.InvalidAddress;
+    const address = @import("ip_address.zig").parse(server.host, server.configured_port) catch return error.InvalidAddress;
     if (server.host.len > server.local_host.len) return error.InvalidAddress;
     server.listener = xev.TCP.init(address) catch return error.ListenerInitializationFailed;
     server.listener_initialized = true;

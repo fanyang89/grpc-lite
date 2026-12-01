@@ -40,5 +40,5 @@ For C/C++, follow the [C/C++ integration guide](c-cpp-api.md).
 - Review [capacity tuning](capacity-tuning.md) before sizing production workloads.
 - Check [compatibility](compatibility.md) for supported platforms and gRPC features.
 
-grpc-lite targets a selected gRPC subset: IPv6, automatic RPC retries, reflection,
+grpc-lite targets a selected gRPC subset: automatic RPC retries, reflection,
 xDS, and the full grpcpp API are out of scope.
