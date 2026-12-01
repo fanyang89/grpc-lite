@@ -115,6 +115,21 @@ class ClosureTest(unittest.TestCase):
             )
             with tarfile.open(store / "p" / (parent_hash + ".tar.gz")) as bundle:
                 self.assertIn(parent_hash + "/build.zig.zon", bundle.getnames())
+            previous = root / "previous"
+            previous.mkdir()
+            shutil.copyfile(parent_archive, previous / (parent_hash + ".tar.gz"))
+            (previous / "obsolete.zip").touch()
+            fresh = root / "fresh"
+            with patch.object(deps, "download", wraps=deps.download) as download:
+                deps.prepare(project, fresh, reuse_from=previous)
+                download.assert_called_once()
+                self.assertEqual(download.call_args.args[0], leaf_archive.as_uri())
+            self.assertEqual(
+                {p.name for p in fresh.iterdir()}, {p.name for p in store.iterdir()}
+            )
+            shutil.copyfile(leaf_archive, previous / (parent_hash + ".tar.gz"))
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                deps.prepare(project, root / "rejected", reuse_from=previous)
             # A warm cache must not make network calls; it must still revalidate.
             with patch.object(
                 deps, "download", side_effect=AssertionError("unexpected network")
@@ -126,6 +141,25 @@ class ClosureTest(unittest.TestCase):
 
 
 class ManifestTest(unittest.TestCase):
+    def test_linux_ci_only_skips_unused_lazy_protoc_binaries(self):
+        release = "https://github.com/protocolbuffers/protobuf/releases/download/v36.2"
+        for host in (
+            "linux-x86_64",
+            "linux-aarch_64",
+            "win64",
+            "osx-x86_64",
+            "linux-x86_32",
+        ):
+            dep = {"url": f"{release}/protoc-36.2-{host}.zip", "lazy": True}
+            self.assertEqual(
+                deps.unused_ci_protoc(dep),
+                host not in {"linux-x86_64", "linux-aarch_64"},
+            )
+            self.assertFalse(deps.unused_ci_protoc(dict(dep, lazy=False)))
+        self.assertFalse(
+            deps.unused_ci_protoc({"url": f"{release}/other-win64.zip", "lazy": True})
+        )
+
     def test_unsupported_fields_fail_closed(self):
         with tempfile.TemporaryDirectory() as temporary:
             manifest = Path(temporary) / "build.zig.zon"

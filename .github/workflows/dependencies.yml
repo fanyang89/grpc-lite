@@ -29,15 +29,20 @@ jobs:
       - name: Cache pinned source archives
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .zig-cache/dependencies
-          # The closure includes all lazy dependencies, including both Linux
-          # protoc architectures. Only sources, never compiled objects, are shared.
-          key: zig-dependencies-v1-${{ runner.os }}-${{ hashFiles('mise.toml', '**/build.zig.zon', 'tools/prepare_dependencies.py') }}
+          path: |
+            .zig-cache/dependencies/*.tar.gz
+            .zig-cache/dependencies/*.zip
+          key: zig-sources-v2-${{ runner.os }}-${{ hashFiles('mise.toml', '**/build.zig.zon', 'tools/prepare_dependencies.py') }}
+          restore-keys: |
+            zig-sources-v2-${{ runner.os }}-
 
-      - name: Download and verify the complete dependency closure
+      - name: Prepare verified dependencies for Linux CI
         run: |
+          if [[ -d .zig-cache/dependencies ]]; then
+            mv .zig-cache/dependencies .zig-cache/restored-sources
+          fi
           python3 tests/prepare_dependencies_test.py
-          mise run prepare-dependencies
+          python3 tools/prepare_dependencies.py --linux-ci --reuse-from .zig-cache/restored-sources
 
       - uses: ./.github/actions/openssl
 
@@ -57,7 +62,10 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: zig-dependencies
-          path: .zig-cache/dependencies
+          path: |
+            .zig-cache/dependencies/*.tar.gz
+            .zig-cache/dependencies/*.zip
+            .zig-cache/dependencies/p/*.tar.gz
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 3

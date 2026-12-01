@@ -26,12 +26,15 @@ jobs. `mise run prepare-dependencies` walks the pinned manifest closure, includi
 lazy packages and all protoc platforms, downloads archives with bounded retries
 for transient network failures, and verifies each package with `zig fetch` on its
 extracted contents. Hash mismatches and permanent HTTP errors fail immediately.
-Cached archives are revalidated on every run; dependency sources are never patched.
+The default command verifies all platforms. CI passes `--linux-ci` to the script
+to include only x86_64 and ARM64 Linux binaries for lazy protoc dependencies.
+Other packages still follow the full manifest closure.
 
 The preparation job checks a fresh build with zio, TLS, and gperftools in a network
 namespace without network access, then publishes the verified archives to the
-workflow's test jobs. Only package archives are cached, keyed by the toolchain,
-manifests, and preparation script; compiled objects are not shared across runners.
+workflow's test jobs. On an exact cache miss, CI restores previous source
+archives, revalidates those pinned by the current manifests, and downloads only
+missing ones. Obsolete archives and compiled objects are not published.
 An upstream outage therefore fails dependency preparation rather than the test
 matrix. Tool installation, Go modules, container images, and apt packages still
 use their respective download mechanisms.
