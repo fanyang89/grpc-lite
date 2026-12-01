@@ -4,8 +4,10 @@ const builtin = @import("builtin");
 const xev = @import("xev");
 const fast_clock = @import("fast_clock.zig");
 
+const Winner = struct { tcp: xev.TCP, address: std.Io.net.IpAddress, initial: bool };
+
 pub const Result = union(enum) {
-    connected: struct { tcp: xev.TCP, address: std.Io.net.IpAddress },
+    connected: Winner,
     failed,
     cancelled,
 };
@@ -21,13 +23,12 @@ pub const Race = struct {
     timer_cancelling: bool = false,
     next: usize = 0,
     pending: usize = 0,
-    winner: ?xev.TCP = null,
-    winner_address: std.Io.net.IpAddress = undefined,
+    winner: ?Winner = null,
     stopping: bool = false,
     cancelled: bool = false,
     context: ?*anyopaque,
     callback: *const fn (?*anyopaque, Result) void,
-    on_attempt: *const fn (?*anyopaque) void,
+    is_initial_attempt: *const fn (?*anyopaque) bool,
     delay_ms: u64 = 250,
     next_launch_ns: u64 = 0,
     stall_first: if (builtin.is_test) bool else void = if (builtin.is_test) false else {},
@@ -39,15 +40,16 @@ pub const Race = struct {
         completion: xev.Completion = .{},
         cancel_completion: xev.Completion = .{},
         active: bool = false,
+        initial: bool = false,
         cancelling: bool = false,
     };
 
-    pub fn create(allocator: std.mem.Allocator, loop: *xev.Loop, addresses: []const std.Io.net.IpAddress, context: ?*anyopaque, callback: *const fn (?*anyopaque, Result) void, on_attempt: *const fn (?*anyopaque) void) !*Race {
+    pub fn create(allocator: std.mem.Allocator, loop: *xev.Loop, addresses: []const std.Io.net.IpAddress, context: ?*anyopaque, callback: *const fn (?*anyopaque, Result) void, on_attempt: *const fn (?*anyopaque) bool) !*Race {
         const self = try allocator.create(Race);
         errdefer allocator.destroy(self);
         const attempts = try allocator.alloc(Attempt, addresses.len);
         errdefer allocator.free(attempts);
-        self.* = .{ .allocator = allocator, .loop = loop, .attempts = attempts, .timer = try xev.Timer.init(), .context = context, .callback = callback, .on_attempt = on_attempt };
+        self.* = .{ .allocator = allocator, .loop = loop, .attempts = attempts, .timer = try xev.Timer.init(), .context = context, .callback = callback, .is_initial_attempt = on_attempt };
         // Preserve order within each family, including the resolver's first choice.
         var cursors = [_]usize{ 0, 0 };
         var family: usize = if (addresses.len != 0 and addresses[0] == .ip6) 1 else 0;
@@ -87,7 +89,7 @@ pub const Race = struct {
             attempt.active = true;
             self.pending += 1;
             self.next_launch_ns = nowNs() +| (self.delay_ms *| std.time.ns_per_ms);
-            self.on_attempt(self.context);
+            attempt.initial = self.is_initial_attempt(self.context);
             if (comptime builtin.is_test) {
                 if (self.stall_first and self.next == 1) {
                     self.timer.run(self.loop, &attempt.completion, 60_000, Attempt, attempt, onStalled);
@@ -114,8 +116,7 @@ pub const Race = struct {
         self.pending -= 1;
         if (result) |_| {
             if (!self.stopping) {
-                self.winner = attempt.tcp;
-                self.winner_address = attempt.address;
+                self.winner = .{ .tcp = attempt.tcp.?, .address = attempt.address, .initial = attempt.initial };
                 attempt.tcp = null;
                 self.stop();
             }
@@ -190,11 +191,9 @@ pub const Race = struct {
         if (!self.stopping and self.next == self.attempts.len and self.pending == 0) self.stop();
         if (self.pending != 0 or self.timer_active or self.timer_cancelling) return;
         if (!self.stopping and self.next < self.attempts.len) return;
-        const result: Result = if (self.cancelled) .cancelled else if (self.winner) |tcp| .{
-            .connected = .{ .tcp = tcp, .address = self.winner_address },
-        } else .failed;
+        const result: Result = if (self.cancelled) .cancelled else if (self.winner) |winner| .{ .connected = winner } else .failed;
         if (self.cancelled) {
-            if (self.winner) |tcp| _ = std.c.close(tcp.fd);
+            if (self.winner) |winner| _ = std.c.close(winner.tcp.fd);
         }
         const callback = self.callback;
         const context = self.context;
@@ -220,42 +219,51 @@ test "staggered connector escapes a stalled family and drains cancellation" {
             self.calls += 1;
             self.result = result;
         }
-        fn started(context: ?*anyopaque) void {
+        fn started(context: ?*anyopaque) bool {
             const self: *@This() = @ptrCast(@alignCast(context.?));
             self.attempts += 1;
+            return self.attempts == 1;
         }
     };
-    for (0..4) |scenario| {
+    const Scenario = enum { ipv4_wins, ipv6_wins, cancel, both_refused, first_wins };
+    for (std.enums.values(Scenario)) |scenario| {
         var listener = try server.Server.init(std.testing.allocator, .{
-            .host = if (scenario == 1) "::1" else "127.0.0.1",
+            .host = if (scenario == .ipv6_wins) "::1" else "127.0.0.1",
         });
         defer listener.deinit();
         try listener.start();
         var loop = try xev.Loop.init(.{});
         defer loop.deinit();
         var capture: Capture = .{};
-        const addresses = [_]std.Io.net.IpAddress{
-            if (scenario == 1) try .parseIp4("127.0.0.1", 0) else try .parseIp6("::1", 0),
-            if (scenario == 1) try .parseIp6("::1", try listener.port()) else try .parseIp4("127.0.0.1", if (scenario == 3) 0 else try listener.port()),
+        const refused4 = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+        const refused6 = try std.Io.net.IpAddress.parseIp6("::1", 0);
+        const addresses: [2]std.Io.net.IpAddress = switch (scenario) {
+            .ipv6_wins => .{ refused4, try .parseIp6("::1", try listener.port()) },
+            .ipv4_wins, .cancel => .{ refused6, try .parseIp4("127.0.0.1", try listener.port()) },
+            .both_refused => .{ refused6, refused4 },
+            .first_wins => .{ try .parseIp4("127.0.0.1", try listener.port()), refused6 },
         };
         const race = try Race.create(std.testing.allocator, &loop, &addresses, &capture, Capture.done, Capture.started);
-        race.delay_ms = 1;
-        race.stall_first = scenario != 3;
+        race.delay_ms = if (scenario == .both_refused) 60_000 else 1;
+        race.stall_first = scenario != .both_refused and scenario != .first_wins;
         const started_at = nowNs();
         race.start();
-        if (scenario == 2) race.cancel();
+        if (scenario == .cancel) race.cancel();
+        // Submit the second attempt before the first success is delivered.
+        if (scenario == .first_wins) race.launch();
         try loop.run(.until_done);
-        // Success must come from the stagger, not the injected 60-second expiry.
+        // Neither a stalled connect nor a refusal may wait for a 60-second timer.
         try std.testing.expect(nowNs() - started_at < 10 * std.time.ns_per_s);
         try std.testing.expectEqual(@as(usize, 1), capture.calls);
         const result = capture.result.?;
         if (result == .connected) _ = std.c.close(result.connected.tcp.fd);
         switch (scenario) {
-            2 => try std.testing.expect(result == .cancelled),
-            3 => try std.testing.expect(result == .failed),
+            .cancel => try std.testing.expect(result == .cancelled),
+            .both_refused => try std.testing.expect(result == .failed),
             else => {
                 try std.testing.expect(result == .connected);
                 try std.testing.expectEqual(@as(usize, 2), capture.attempts);
+                try std.testing.expectEqual(scenario == .first_wins, result.connected.initial);
             },
         }
     }
@@ -266,7 +274,9 @@ test "address racing interleaves families while preserving family order" {
         fn done(_: ?*anyopaque, result: Result) void {
             std.debug.assert(result == .cancelled);
         }
-        fn started(_: ?*anyopaque) void {}
+        fn started(_: ?*anyopaque) bool {
+            return false;
+        }
     };
     var loop = try xev.Loop.init(.{});
     defer loop.deinit();
@@ -286,7 +296,9 @@ test "connector allocation failures release partial state" {
         fn done(_: ?*anyopaque, result: Result) void {
             std.debug.assert(result == .cancelled);
         }
-        fn started(_: ?*anyopaque) void {}
+        fn started(_: ?*anyopaque) bool {
+            return false;
+        }
         fn check(allocator: std.mem.Allocator) !void {
             var loop = try xev.Loop.init(.{});
             defer loop.deinit();
@@ -308,7 +320,9 @@ test "simultaneous viable candidates deliver one owned winner" {
             self.calls += 1;
             if (result == .connected) self.winner = result.connected.tcp;
         }
-        fn started(_: ?*anyopaque) void {}
+        fn started(_: ?*anyopaque) bool {
+            return false;
+        }
     };
     var ipv4 = try server.Server.init(std.testing.allocator, .{ .host = "127.0.0.1" });
     defer ipv4.deinit();

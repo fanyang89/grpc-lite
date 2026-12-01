@@ -8,6 +8,8 @@ description: Supported platforms, protocols, and integration boundaries.
 grpc-lite supports Linux x86_64 and ARM64. Client DNS resolves IPv4 and IPv6 candidates;
 clients also accept bracketed IPv6 literals such as `[::1]:50051`. Servers accept an
 unbracketed IPv6 host such as `::1`; IPv6 listeners do not accept IPv4 connections.
+After DNS resolution, the client alternates address families, starting the next TCP
+attempt after 250 ms or immediately on failure. Only the winner starts TLS or sends RPCs.
 
 | Capability | Support |
 | --- | --- |
