@@ -12,10 +12,7 @@ python3 tests/check_release_version_test.py
 python3 tests/prepare_dependencies_test.py
 bash tests/consumer/run_abi.sh
 
-.mise/tasks/check-transpiled-c
-archives=(.zig-cache/transpiled-c-dist/*.tar.gz)
-test "${#archives[@]}" -eq 1
-tests/consumer/run_cmake_c.sh "${archives[0]}" "${archives[0]}.sha256"
+mise run test-consumer-cmake-c
 
 zig build
 zig build -Doptimize=ReleaseSafe

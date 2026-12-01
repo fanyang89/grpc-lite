@@ -130,11 +130,10 @@ run = "bash tests/consumer/run_abi.sh"
 [tasks.test-consumer-cmake-c]
 description = "Build the generated C bundle without Zig or network access"
 depends = ["check-transpiled-c"]
-run = '''bash -c '
-archives=(.zig-cache/transpiled-c-dist/*.tar.gz)
-test "${#archives[@]}" -eq 1
-tests/consumer/run_cmake_c.sh "${archives[0]}" "${archives[0]}.sha256"
-' '''
+run = '''
+set -- .zig-cache/transpiled-c-dist/*.tar.gz
+test "$#" -eq 1 && tests/consumer/run_cmake_c.sh "$1" "$1.sha256"
+'''
 
 [tasks.gen-proto]
 description = "Generate Zig protobuf sources"
