@@ -124,7 +124,16 @@ def download(url, destination):
         time.sleep(2**attempt)
 
 
-def prepare(root, store):
+def lazy_protoc_platform(dep):
+    protoc = re.fullmatch(
+        r"https://github\.com/protocolbuffers/protobuf/releases/download/"
+        r"v([^/]+)/protoc-\1-([^/]+)\.zip",
+        dep["url"],
+    )
+    return protoc[2] if dep.get("lazy") and protoc else None
+
+
+def prepare(root, store, *, ci_protoc_dir=None, reuse_from=None):
     store.mkdir(parents=True, exist_ok=True)
     visited = set()
     with tempfile.TemporaryDirectory(prefix="verify-", dir=store) as temporary:
@@ -143,6 +152,11 @@ def prepare(root, store):
                 digest = dep["hash"]
                 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]+", digest):
                     raise ValueError(f"invalid package hash: {digest}")
+                platform = (
+                    lazy_protoc_platform(dep) if ci_protoc_dir is not None else None
+                )
+                if platform and platform not in {"linux-x86_64", "linux-aarch_64"}:
+                    continue
                 if digest in visited:
                     continue
                 visited.add(digest)
@@ -150,10 +164,15 @@ def prepare(root, store):
                     digest + (".zip" if dep["url"].endswith(".zip") else ".tar.gz")
                 )
                 candidate = archive
-                if not archive.exists():
+                if platform:
+                    candidate = ci_protoc_dir / (platform + ".zip")
+                elif not archive.exists():
                     candidate = temporary / archive.name
-                    print(f"Downloading {dep['url']}", flush=True)
-                    download(dep["url"], candidate)
+                    if reuse_from is not None and (reuse_from / archive.name).is_file():
+                        shutil.copyfile(reuse_from / archive.name, candidate)
+                    else:
+                        print(f"Downloading {dep['url']}", flush=True)
+                        download(dep["url"], candidate)
                 # Zig verifies package contents locally; neither hash failures nor
                 # malformed archives are retried. Never patch dependency sources.
                 source = unpack(candidate, temporary / (digest + "-source"))
@@ -172,7 +191,7 @@ def prepare(root, store):
                     raise ValueError(
                         f"package hash mismatch: expected {digest}, got {actual}"
                     )
-                if candidate != archive:
+                if candidate != archive and not platform:
                     candidate.replace(archive)
                 nested = source / "build.zig.zon"
                 if nested.exists():
@@ -195,5 +214,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--store", type=Path, default=Path(".zig-cache/dependencies"))
+    parser.add_argument(
+        "--reuse-from",
+        type=Path,
+        help="reuse and verify pinned source archives from a previous run",
+    )
+    parser.add_argument(
+        "--ci-protoc-dir",
+        type=Path,
+        help="use setup-protoc distributions for the two Linux CI hosts",
+    )
     args = parser.parse_args()
-    prepare(args.root.resolve(), args.store.resolve())
+    prepare(
+        args.root.resolve(),
+        args.store.resolve(),
+        ci_protoc_dir=args.ci_protoc_dir,
+        reuse_from=args.reuse_from,
+    )
