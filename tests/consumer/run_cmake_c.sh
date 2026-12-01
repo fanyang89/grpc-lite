@@ -106,8 +106,8 @@ run_isolated() {
         -DGRPC_LITE_TRANSPILED_C_DIR="$bundle_dir" \
         -DGRPC_LITE_EXPECTED_VERSION="$version"
     cmake --build "$work_dir/build" --target \
-        c_consumer_shared c_consumer_static grpc_lite_protoc_gen \
-        grpcpp_generated_from_bundle
+        c_consumer_shared c_consumer_static c_transport_shared c_transport_static grpc_lite_protoc_gen \
+        grpcpp_generated_from_bundle cpp_transport
     ctest --test-dir "$work_dir/build" --output-on-failure
 }
 

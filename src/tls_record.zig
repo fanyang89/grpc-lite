@@ -5,6 +5,35 @@ pub const Session = backend.Session;
 pub const Result = backend.Result;
 pub const Identity = backend.Identity;
 
+test "ClientHello sends DNS SNI but omits it for IP literals" {
+    const config = try Config.createClient(std.testing.allocator, @embedFile("testdata/localhost-cert.pem"), null);
+    defer config.destroy();
+    for ([_][]const u8{ "localhost", "127.0.0.1", "::1" }) |host| {
+        const client = try Session.create(std.testing.allocator, config, host);
+        defer client.destroy();
+        try std.testing.expect(!try handshakeStep(client));
+        var hello = std.Io.Reader.fixed(client.ciphertext());
+        try std.testing.expectEqual(@as(u8, 22), try hello.takeByte());
+        try hello.discardAll(4); // record version and length
+        try std.testing.expectEqual(@as(u8, 1), try hello.takeByte());
+        try hello.discardAll(3 + 2 + 32); // handshake length, version and random
+        try hello.discardAll(try hello.takeByte());
+        try hello.discardAll(try hello.takeInt(u16, .big));
+        try hello.discardAll(try hello.takeByte());
+        var extensions = std.Io.Reader.fixed(try hello.take(try hello.takeInt(u16, .big)));
+        var saw_name = false;
+        while (extensions.bufferedLen() != 0) {
+            const kind = try extensions.takeInt(u16, .big);
+            const data = try extensions.take(try extensions.takeInt(u16, .big));
+            if (kind == 0) {
+                try std.testing.expectEqualStrings("\x00\x0c\x00\x00\x09localhost", data);
+                saw_name = true;
+            }
+        }
+        try std.testing.expectEqual(std.mem.eql(u8, host, "localhost"), saw_name);
+    }
+}
+
 test "client and server negotiate h2 and exchange plaintext" {
     const certificate = @embedFile("testdata/localhost-cert.pem");
     const private_key = @embedFile("testdata/localhost-key.pem");

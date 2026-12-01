@@ -175,6 +175,7 @@ pub const Session = struct {
 
     allocator: std.mem.Allocator = undefined,
     ssl: c.mbedtls_ssl_context = undefined,
+    peer_ip: std.Io.net.IpAddress = undefined,
     inbound: ByteQueue = .{},
     outbound: ByteQueue = .{},
     transport_eof: bool = false,
@@ -198,8 +199,15 @@ pub const Session = struct {
             return error.TlsSessionInitializationFailed;
         c.mbedtls_ssl_set_bio(&self.ssl, self, bioSend, bioRecv, null);
         if (hostname) |name| {
-            if (name.len == 0 or name.len > c.MBEDTLS_SSL_MAX_HOST_NAME_LEN)
+            if (name.len == 0 or name.len > c.MBEDTLS_SSL_MAX_HOST_NAME_LEN or std.mem.indexOfScalar(u8, name, 0) != null)
                 return error.InvalidServerName;
+            if (@import("ip_address.zig").parse(name, 0)) |address| {
+                // mbedTLS otherwise uses one hostname for both SNI and verification.
+                self.peer_ip = address;
+                if (c.mbedtls_ssl_set_hostname(&self.ssl, null) != 0) return error.InvalidServerName;
+                c.mbedtls_ssl_set_verify(&self.ssl, verifyIp, &self.peer_ip);
+                return self;
+            } else |_| {}
             var name_z: [c.MBEDTLS_SSL_MAX_HOST_NAME_LEN + 1]u8 = undefined;
             @memcpy(name_z[0..name.len], name);
             name_z[name.len] = 0;
@@ -207,6 +215,23 @@ pub const Session = struct {
                 return error.InvalidServerName;
         }
         return self;
+    }
+
+    fn verifyIp(context: ?*anyopaque, cert: [*c]c.mbedtls_x509_crt, depth: c_int, flags: [*c]u32) callconv(.c) c_int {
+        if (depth != 0) return 0;
+        const address: *const std.Io.net.IpAddress = @ptrCast(@alignCast(context.?));
+        const expected: []const u8 = switch (address.*) {
+            .ip4 => |*ip| &ip.bytes,
+            .ip6 => |*ip| &ip.bytes,
+        };
+        var san: [*c]const c.mbedtls_x509_sequence = &cert.*.subject_alt_names;
+        while (san != null) : (san = san.*.next) {
+            const buf = san.*.buf;
+            if (buf.tag == (c.MBEDTLS_ASN1_CONTEXT_SPECIFIC | c.MBEDTLS_X509_SAN_IP_ADDRESS) and
+                buf.len == expected.len and std.mem.eql(u8, buf.p[0..buf.len], expected)) return 0;
+        }
+        flags.* |= c.MBEDTLS_X509_BADCERT_CN_MISMATCH;
+        return 0;
     }
 
     pub fn destroy(self: *Session) void {
