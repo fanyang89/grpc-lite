@@ -52,6 +52,12 @@ cache_dir=${GRPC_LITE_ZIG_CACHE_DIR:-"$project_root/.zig-cache/transpile-c"}
 global_cache_dir=${GRPC_LITE_ZIG_GLOBAL_CACHE_DIR:-"$project_root/.zig-cache/transpile-c-global"}
 rm -rf "$output_dir" "$cache_dir"
 mkdir -p "$output_dir" "$cache_dir" "$global_cache_dir"
+if [[ -n "${GRPC_LITE_DEPENDENCY_CACHE:-}" ]]; then
+    mkdir -p "$global_cache_dir/p"
+    if [[ ! "$GRPC_LITE_DEPENDENCY_CACHE/p" -ef "$global_cache_dir/p" ]]; then
+        cp "$GRPC_LITE_DEPENDENCY_CACHE"/p/*.tar.gz "$global_cache_dir/p/"
+    fi
+fi
 (
     cd "$project_root"
     ZIG_GLOBAL_CACHE_DIR="$global_cache_dir" taskset -c "$selected_cpu" zig build transpile-c -j1 \
