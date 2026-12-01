@@ -383,7 +383,7 @@ It is source-compatible with this selected API subset, not ABI-compatible with g
 It does not provide official generated glue, CompletionQueue, callbacks/reactors, generic
 services, interceptors, or grpc-core internals.
 
-The grpcpp-shaped `grpc::CreateChannel` facade currently accepts IPv4 targets. Use the
+The grpcpp-shaped `grpc::CreateChannel` facade accepts IPv4 and bracketed IPv6 literals. Use the
 low-level C++ or C API when hostname resolution requires explicit Runtime ownership.
 
 ## Generated Services

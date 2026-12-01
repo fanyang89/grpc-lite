@@ -6,7 +6,8 @@ description: Supported platforms, protocols, and integration boundaries.
 # Compatibility
 
 grpc-lite supports Linux x86_64 and ARM64. Client DNS resolves IPv4 candidates;
-listeners and native transport use IPv4.
+clients also accept bracketed IPv6 literals such as `[::1]:50051`. Servers accept an
+unbracketed IPv6 host such as `::1`; IPv6 listeners do not accept IPv4 connections.
 
 | Capability | Support |
 | --- | --- |
@@ -18,7 +19,7 @@ listeners and native transport use IPv4.
 | Transpiled-C release bundles | Cleartext Linux x86_64 and ARM64; no Zig needed by consumers |
 | Reconnection and GOAWAY replacement | New connections without replaying submitted RPCs |
 
-IPv6, automatic RPC retry policies, reflection, health services, service config,
+IPv6 zone IDs, dual-family listeners, automatic RPC retry policies, reflection, health services, service config,
 load balancing and xDS are outside the supported profile. Applications implement retries
 explicitly when appropriate for their RPC semantics.
 
