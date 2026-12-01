@@ -67,7 +67,7 @@ prefetch_native_packages() {
         'N-V-__8AAC2bMACCSbPXjtm12IrwNq-6EO8zPfR2QQy9a53e' \
         'cares.tar.gz'
     prefetch_zigfetch_url_package \
-        'https://cpucycles.cr.yp.to/libcpucycles-20260625.tar.gz' \
+        'https://github.com/fanyang89/libcpucycles-mirror/releases/download/v20260625/libcpucycles-20260625.tar.gz' \
         'N-V-__8AAHSUBAA_Vn8NXM2L9F21QFvrTIxbH9yvxs5cO-lY' \
         'cpucycles.tar.gz'
     prefetch_url_package \
