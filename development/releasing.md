@@ -9,11 +9,18 @@
    examples in `README.md` and `docs/`. Do not change dependency versions incidentally.
 3. Run `mise run check-release-version`, `mise run test-release-version`, and
    `mise run check-release-version --tag "$candidate_tag"` for the approved candidate.
-4. Run `mise run check-transpiled-c` on native Linux x86_64 and ARM64, and
+4. Commit the reviewed candidate locally before package-consumer validation. These
+   consumers extract `git archive HEAD`, while bundle generation reads the worktree;
+   uncommitted version changes would test mismatched source and bundle versions.
+5. Run `mise run check-transpiled-c` on native Linux x86_64 and ARM64, and
    `mise run test-consumer-cmake-c` for the no-Zig/offline consumer.
-5. Require `mise run check` before pushing. Package from the exact clean candidate
+6. Require `mise run check` before pushing. Package from the exact clean candidate
    commit so manifests identify its SHA with `dirty: false`. Review its validation
    before creating a tag or publishing a release.
+
+Pushing a `v*` tag triggers `.github/workflows/release-transpiled-c.yml`, which
+publishes a release after validation; it is not a build-only dry run. Confirm the
+version and release intent before pushing the tag.
 
 ## Generated C bundles
 

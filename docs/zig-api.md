@@ -110,7 +110,11 @@ try channel.callUnaryAsync(
 
 Input is copied before return. A successful return guarantees exactly one completion
 callback. Validation, allocation, unavailable-channel, and notification failures return
-without invoking it. There is no explicit unary cancellation API.
+without invoking it. Both raw unary APIs accept a single-use `grpc.Cancellation` through
+`CallOptions.cancellation`. Calling `cancel()` requests termination without waiting for
+completion; `deinit()` only releases ownership and does not cancel. See the
+[cancellation contract](compatibility.md#unary-cancellation-in-zig) for allocator
+lifetimes and races with deadlines or responses.
 
 The callback runs on the transport loop and must not block or call `Channel.deinit`.
 Payload, status, and metadata are borrowed until callback return. `Channel.deinit` waits

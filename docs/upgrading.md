@@ -33,7 +33,7 @@ documented operations form the supported transport source surface:
 | Group | Exports |
 | --- | --- |
 | Runtime and connection | `version`, `Runtime`, `Channel`, `ChannelOptions`, `ReconnectOptions`, `ClientTlsOptions`, `ClientTlsIdentity` |
-| Unary | `CallOptions`, `CallResult`, `AsyncCallResult`, `UnaryCallCallbacks`, `UnaryHandler`, `UnaryResponse` |
+| Unary | `CallOptions`, `Cancellation`, `CallResult`, `AsyncCallResult`, `UnaryCallCallbacks`, `UnaryHandler`, `UnaryResponse` |
 | Admission and snapshots | `UnaryAdmissionOptions`, `UnaryAdmissionStats`, `StreamAdmissionOptions`, `StreamAdmissionStats`, `ChannelOperationalStats`, `ServerOperationalStats` |
 | Server | `Server`, `ServerOptions`, `ServerTlsOptions`, `ServerLocalAddress`, `ServerContext` |
 | Streaming | `StreamBufferLimits`, `StreamOptions`, `StreamSendOptions`, `StreamReceiveAction`, `ClientStream`, `ClientStreamCallbacks`, `ServerStream`, `ServerStreamHandler`, `ServerCall`, `ServerCallId`, `ServerTerminalReason`, `ServerInitialMetadataMode` |
@@ -139,7 +139,7 @@ These are feature/ABI milestones, not a mapping to product release numbers:
 | --- | --- |
 | Standalone synchronous-stream header | `<grpcpp/support/sync_stream.h>` can now be the first include; its internal blocking helper no longer pulls in the umbrella header recursively. No include-order workaround is needed. |
 | Raw/typed event-driven streaming and retained server calls | Keep callbacks nonblocking. Half-close with `closeSend`/`CloseSend`/`WritesDone`; explicitly cancel a stream to end both directions. Retain/clone owning server calls for cross-thread work, never save a borrowed server stream/context. |
-| Async unary | Use `UnaryCallCallbacks`/`AsyncCallResult`; accepted calls complete once. Synchronous validation/submission failures invoke no callback. Copy borrowed callback data before return. There is no explicit unary cancellation API. |
+| Async unary and raw Zig cancellation | Use `UnaryCallCallbacks`/`AsyncCallResult`; accepted calls complete once. Synchronous validation/submission failures invoke no callback. Copy borrowed callback data before return. Raw Zig unary calls accept a single-use `Cancellation` in `CallOptions`; `cancel()` requests termination, while `deinit()` only releases ownership. Follow the [cancellation lifetime contract](compatibility.md#unary-cancellation-in-zig). |
 | Finite server bounds and unary admission (C ABI 1.7) | Review connection/stream/preface/idle and unary budgets. Initialize C options with the matching `*_INIT`, preserving `struct_size`; missing old-prefix fields receive finite defaults, not unlimited capacity. Unary quota rejection maps to gRPC `RESOURCE_EXHAUSTED` in C/C++. |
 | Stream admission (C ABI 1.8) | Budget retained stream count and the sum of configured inbound/outbound capacities. Handle Zig `StreamAdmissionRejected`, low-level C/C++ `WOULD_BLOCK`/`WouldBlock`, or grpcpp `RESOURCE_EXHAUSTED`. Terminal handles still reserve admission until destroyed. |
 | Operational snapshots (C ABI 1.9) | Use root Zig snapshot aliases or the low-level C/C++ getters, not nonexistent grpcpp getters. Initialize C output envelopes; snapshots are owning values, need no destruction, and do not measure heap/RSS. Join readers before owner destruction/moves. New symbols require the corresponding library ABI minor or later. |
