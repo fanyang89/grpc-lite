@@ -1,45 +1,57 @@
 ---
-title: Compatibility
-description: Supported platforms, protocols, and integration boundaries.
+title: Compatibility & scope
+description: Supported platforms, protocol coverage, integration boundaries, and Zig unary cancellation semantics.
 ---
 
-# Compatibility
+# Compatibility & scope
 
-grpc-lite supports Linux x86_64 and ARM64. Client DNS resolves IPv4 and IPv6 candidates;
-clients also accept bracketed IPv6 literals such as `[::1]:50051`. Servers accept an
-unbracketed IPv6 host such as `::1`; IPv6 listeners do not accept IPv4 connections.
-After DNS resolution, the client alternates address families, starting the next TCP
-attempt after 250 ms or immediately on failure. Only the winner starts TLS or sends RPCs.
+grpc-lite targets a curated gRPC subset that interoperates with official peers rather than reimplementing every upstream feature. This page documents supported platforms and capabilities, explicit exclusions, and the Zig unary cancellation contract.
 
-| Capability | Support |
-| --- | --- |
-| Unary, client/server streaming, bidirectional streaming | Raw Zig, typed Zig and selected synchronous C++ APIs |
-| Metadata, deadlines, gzip, graceful drain | Supported |
-| Explicit cancellation | Raw and typed Zig unary calls via `Cancellation`; streaming via `cancel()`; raw C unary has no cancellation parameter |
-| TLS 1.2+ and mandatory ALPN `h2` | Optional native Zig build with system OpenSSL (3.5+/4.x) or pinned mbedTLS |
-| mTLS | Native Zig with explicit PEM identity and trusted CAs |
-| Transpiled-C release bundles | Cleartext Linux x86_64 and ARM64; no Zig needed by consumers |
-| Reconnection and GOAWAY replacement | New connections without replaying submitted RPCs |
+## Platforms & networking
 
-IPv6 zone IDs, dual-family listeners, automatic RPC retry policies, reflection, health services, service config,
-load balancing and xDS are outside the supported profile. Applications implement retries
-explicitly when appropriate for their RPC semantics.
+grpc-lite supports **Linux x86_64 and ARM64**. Host kernels and container sandboxes must permit Linux `io_uring` syscalls (`io_uring_setup`, `io_uring_enter`, and `io_uring_register`).
 
-The C ABI is grpc-lite's own ABI, not grpc-core's. The grpcpp-shaped C++ facade supports
-a selected common synchronous source API, not official generated glue, CompletionQueue,
-callback/reactor APIs or grpcpp binary compatibility. Typed C++ services require the
-official Protobuf runtime and regenerated grpc-lite service glue.
+- **DNS & IPv6:** Clients resolve IPv4 (`A`) and IPv6 (`AAAA`) candidates asynchronously on the event loop via **c-ares**, and also accept IPv4 literals and bracketed IPv6 literals (for example `[::1]:50051`).
+- **Happy Eyeballs:** Once DNS returns candidates, clients interleave address families and stagger TCP attempts by 250 ms (accelerating immediately if an attempt fails), canceling losing attempts. Only the winning connection proceeds to TLS or RPCs.
+- **Server listeners:** Servers accept unbracketed IPv6 literals (such as `::1`) with `IPV6_V6ONLY=1` (IPv6 listeners do not accept IPv4 connections).
 
-Interoperability is tested against official grpc-go peers and public HTTP/2 framing
-tools. This covers unary and streaming exchanges, compression, status messages,
-cancellation/deadlines, soak workloads, and HTTP/2/TLS protocol cases within the selected
-profile; it does not imply compatibility with every gRPC feature.
+## Capability matrix
 
-## Unary cancellation in Zig
+| Capability | Support status | Notes |
+| --- | --- | --- |
+| Unary, client streaming, server streaming, bidirectional streaming | Supported | Raw Zig, typed Zig, `std.Io` task APIs, and curated synchronous C++ API |
+| Metadata, deadlines, `gzip` / `identity`, graceful drain | Supported | Preserves percent-encoded UTF-8 status messages; accepts padded, unpadded, and comma-joined `-bin` values |
+| Explicit cancellation | Supported (Zig & streaming) | Raw and typed Zig unary calls use `Cancellation`; streams use `cancel()`; the raw C unary API has no cancellation parameter |
+| TLS 1.2+ with mandatory ALPN `h2` | Native Zig only | Optional system OpenSSL (3.5+ / 4.x) or pinned mbedTLS (`3.6.6`); explicit PEM roots required |
+| mTLS | Native Zig only | Client PEM identity and server-required client verification with explicit trusted CAs |
+| Transpiled-C release bundles | Linux x86_64 / ARM64 cleartext | No-Zig consumers; cleartext transport only |
+| Reconnect & `GOAWAY` replacement | Supported | New connections **never** replay committed RPCs |
 
-Pass a single-use `grpc.Cancellation` through `CallOptions.cancellation` to either
-`Channel.callUnary` or `Channel.callUnaryAsync`. The typed Zig unary adapter forwards
-the same options. Existing calls without this option retain their behavior.
+### Explicitly unsupported features
+
+Applications must decide retry behavior explicitly according to their own RPC semantics. The following are out of scope:
+
+- Automatic retry policies, hedging, and cacheable unary `GET` requests
+- Service config, client-side load balancing, and xDS / ORCA / ALTS / cloud credentials
+- Server reflection and gRPC health services
+- Interceptors and middleware layers
+- IPv6 zone IDs and dual-family single-socket listeners
+- Dynamic TLS credential rotation and per-RPC peer identity authorization
+
+### C & C++ compatibility boundaries
+
+- The C ABI is **grpc-lite's own versioned ABI**, not `grpc-core`'s ABI.
+- The `grpcpp`-shaped C++ facade provides **source compatibility** for a curated synchronous subset only; it does not promise binary ABI compatibility, official generated glue, `CompletionQueue`, or callback / reactor APIs.
+- Typed C++ services depend on the application's official Protobuf runtime and bindings regenerated with `protoc-gen-grpc_lite_cpp`.
+- No substitute `absl/*` headers are installed.
+
+## Interoperability verification
+
+Interoperability is tested against official **grpc-go** peers and public HTTP/2 framing tools covering `empty_unary`, `large_unary`, `special_status_message`, `unimplemented_method`, `unimplemented_service`, compressed unary calls, all streaming cardinalities, `rpc_soak`, `channel_soak`, and TLS ALPN, minimum-version, and bad-cipher-suite cases. Passing these profiles demonstrates wire compatibility for the curated subset, not support for all upstream gRPC features.
+
+## Zig unary cancellation contract
+
+Pass a single-use `grpc.Cancellation` via `CallOptions.cancellation` to `Channel.callUnary` or `Channel.callUnaryAsync` (typed Zig unary adapters forward the same option). Calls without it keep default behavior.
 
 ```zig
 var cancellation = try grpc.Cancellation.init(allocator);
@@ -47,27 +59,21 @@ defer cancellation.deinit();
 try channel.callUnaryAsync("/example.Echo/Unary", request, .{
     .cancellation = &cancellation,
 }, callbacks);
-cancellation.cancel(); // May also be called from another thread.
+cancellation.cancel(); // Safe from another thread.
 ```
 
-`cancel()` is idempotent and does not wait for completion. Cancellation before
-submission prevents sending the request; in-flight cancellation resets only that
-HTTP/2 stream.
-Cancellation completion does not wait for socket write capacity. The transport retains
-the request and its admission reservation until the stream retires, even after the
-application receives the cancelled result.
-The transport loop arbitrates cancellation, deadlines, and responses:
-the first committed terminal outcome wins. Accepted async calls still invoke
-`on_complete` exactly once; cancellation after completion is harmless, including
-after Channel teardown. Cancellation does not roll back server-side effects or
-interrupt a running synchronous server handler.
+Lifecycle and race rules:
 
-Do not copy the owning cancellation value or reuse it for another call
-(`CancellationAlreadyUsed`). A source may be consumed even if enqueue fails.
-`deinit()` releases ownership without cancelling; accepted calls retain the internal
-state. Do not race `deinit()` with access to the same value. Its allocator must
-support cross-thread frees and remain alive until transport retirement (Channel
-teardown is a safe boundary). Callback context and result borrowing rules are unchanged.
+- `cancel()` is idempotent and non-blocking. Canceling before submission prevents sending the request; canceling an in-flight call resets its HTTP/2 stream.
+- Cancellation does not wait for queued socket writes to flush. Even after the application receives `cancelled`, the transport retains the request and its budget reservation until the HTTP/2 stream exits completely.
+- The transport event loop arbitrates cancellation, deadlines, and responses uniformly: **first terminal transition wins**. Accepted async calls still guarantee exactly one `on_complete` callback; calling `cancel()` after completion (or even after `Channel` teardown) is safe.
+- Cancellation does not roll back server-side business effects or forcibly interrupt synchronous handlers already running.
+- Copying or reusing a `Cancellation` across calls is prohibited (reuse returns `CancellationAlreadyUsed`); even a failed admission may already consume the handle.
+- `deinit()` releases handle ownership without issuing cancellation; accepted calls retain their internal state.
+- Never access a `Cancellation` concurrently with its own `deinit()`. Its allocator must support cross-thread frees and stay valid until stream exit (with `Channel` teardown as the safe boundary). Callback context and result borrowing rules remain unchanged.
 
-See [upgrade boundaries](upgrading.md) for version and ABI expectations, and the
-[test matrix on GitHub](../tests/official/README.md) for detailed validation coverage.
+## Next steps
+
+- Review [Upgrading](operations/upgrading.md) for ABI/API stability boundaries and exported inventories.
+- Inspect the [official interoperability matrix](../tests/official/README.md) on GitHub.
+- Continue to the [Zig quickstart](zig/getting-started.md) or [C & C++ quickstart](c-cpp/getting-started.md).

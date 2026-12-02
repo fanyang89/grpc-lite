@@ -340,7 +340,7 @@ should come next. Release selection and publication still require maintainer app
 2. For an approved new version, update `build.zig.zon`, the `project` version in
    `CMakeLists.txt`, and `cmake/grpc_liteConfigVersion.cmake` together. Update concrete
    `grpc-lite-transpiled-c-<version>-linux-<arch>` examples in `README.md` and `docs/`
-   (currently `docs/c-cpp-api.md`). These examples follow the source checkout's version,
+   (e.g. `docs/c-cpp/codegen-and-build.md` and `docs/c-cpp/cpp-api.md`). These examples follow the source checkout's version,
    not GitHub's Latest badge. Do not edit dependency/toolchain versions as part of a
    project version bump. Generated C and manifests are regenerated, never hand-edited
    or committed.
@@ -451,16 +451,16 @@ operations are messages on persistent streams. `repeated` is intentionally compr
 ## Resource accounting and lifecycle evidence
 
 For worked admission calculations, a measured tuning procedure and dependency-aware
-snapshot diagnosis, see the [capacity-tuning and overload guide](../docs/capacity-tuning.md).
+snapshot diagnosis, see the [snapshots and capacity-tuning guide](../docs/operations/tuning-and-snapshots.md).
 It consumes the evidence here without changing the baseline or provisional tolerances.
 
 This inventory for [issue #43](https://github.com/fanyang89/grpc-lite/issues/43)
 was checked against `25643b1` (2026-10-23). It describes existing behavior, not new
-limits. API contracts remain in [Zig](../docs/zig-api.md#unary-admission) and
-[C/C++](../docs/c-cpp-reference.md#managed-channels).
+limits. API contracts remain in [Zig](../docs/operations/resource-limits.md) and
+[C/C++](../docs/c-cpp/c-abi.md#managed-channels-and-admission).
 
 For the subsequent Zig Channel/Server operational snapshot fields, sampling rules and
-exclusions, see [Operational snapshots](../docs/zig-api.md#operational-snapshots). Their addition
+exclusions, see [Operational snapshots](../docs/operations/tuning-and-snapshots.md#operational-snapshots-api). Their addition
 does not change this historical baseline or complete the validation gaps below.
 
 ### Accounting boundaries
@@ -508,7 +508,7 @@ Ownership outside those budgets matters:
   callback and protobuf copies outside transport accounting; application executors own
   their workers/queues. See [C unary/open/destroy](../src/c_api.zig#L450),
   [C++ client stream](../include/grpc_lite/cpp/client_stream.hpp) and
-  [executor lifetime](../docs/c-cpp-reference.md#generated-services).
+  [executor lifetime](../docs/c-cpp/codegen-and-build.md#executor-ownership-for-synchronous-service).
 - nghttp2, libxev, c-ares, TLS state, libc allocator caches, application-retained results,
   thread stacks and OS socket buffers are not summed by admission snapshots. Allocation
   release need not immediately reduce RSS; no process-wide heap ceiling is promised.

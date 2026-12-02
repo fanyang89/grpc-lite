@@ -2,18 +2,9 @@
   "title": "Documentation",
   "pages": [
     "index",
-    "zig-quickstart",
     "compatibility",
-    "---APIs---",
-    "zig-api",
-    "zig-async",
-    "c-cpp-api",
-    "c-cpp-reference",
-    "---Operations---",
-    "resource-limits",
-    "capacity-tuning",
-    "profiling",
-    "---Upgrading---",
-    "upgrading"
+    "zig",
+    "c-cpp",
+    "operations"
   ]
 }

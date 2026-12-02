@@ -26,11 +26,11 @@ wire bytes, explicit allocators, deterministic teardown, and bounded backpressur
 
 ### Zig
 
-Follow the [Zig quickstart](docs/zig-quickstart.md) to add grpc-lite with
+Follow the [Zig quickstart](docs/zig/getting-started.md) to add grpc-lite with
 `zig fetch --save`, configure your application's `build.zig`, define a `.proto`,
 and build a typed client/server with `zig build`.
 
-For sequential-looking asynchronous RPCs, see the [task API guide](docs/zig-async.md).
+For sequential-looking asynchronous RPCs, see the [task-based RPCs guide](docs/zig/task-based.md).
 Run the self-contained typed unary/streaming example from a checkout:
 
 ```sh
@@ -88,7 +88,7 @@ beside an asset is not by itself publisher authentication.
 
 Typed generated C++ services keep the official Protobuf runtime as an explicit external
 dependency; the raw transport and grpcpp-shaped facade do not require Protobuf or
-Abseil. See [the C and C++ API guide](docs/c-cpp-api.md) for extraction, offline CMake,
+Abseil. See [the C and C++ quickstart](docs/c-cpp/getting-started.md) for extraction, offline CMake,
 and code-generation details. The native Zig build supports Linux x86_64 and arm64, with
 TLS available through an optional native build with system OpenSSL (3.5+/4.x) or pinned mbedTLS.
 
@@ -138,14 +138,14 @@ CompletionQueue, callback/reactor, generic service, or policy stack.
 
 Read the [documentation site](https://fanyang89.github.io/grpc-lite/).
 
-- [Zig API](docs/zig-api.md): runtime, channels, streaming, servers, TLS, and protobuf
-- [Task-friendly Zig RPCs](docs/zig-async.md): unary/streaming clients and server handlers with std.Io and zio
-- [C and C++ APIs](docs/c-cpp-api.md): stable ABI, source builds, grpcpp facade, and codegen
-- [Upgrading](docs/upgrading.md): supported surfaces, compatibility boundaries, and consumer fixtures
-- [Capacity tuning](docs/capacity-tuning.md): resource budgets and overload diagnosis
-- [Compatibility](docs/compatibility.md): supported platforms and gRPC features
+- [Zig guide](docs/zig/getting-started.md): quickstart, channels, streaming, servers, TLS, and protobuf
+- [Task-based Zig RPCs](docs/zig/task-based.md): unary/streaming clients and server handlers with std.Io and zio
+- [C and C++ guide](docs/c-cpp/getting-started.md): stable ABI, source builds, grpcpp facade, and codegen
+- [Public API & upgrading](docs/operations/upgrading.md): supported surfaces, compatibility boundaries, and consumer fixtures
+- [Snapshots & capacity tuning](docs/operations/tuning-and-snapshots.md): resource budgets and overload diagnosis
+- [Compatibility & scope](docs/compatibility.md): supported platforms and gRPC features
 
-The [public surface inventory](docs/upgrading.md#supported-surface-inventory) defines
+The [public surface inventory](docs/operations/upgrading.md#supported-surface-inventory) defines
 supported Zig exports and installed C/C++ headers. Implementation namespaces and
 lower-level Zig modules are not application compatibility surfaces.
 

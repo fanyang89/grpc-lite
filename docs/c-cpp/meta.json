@@ -1,0 +1,10 @@
+{
+  "title": "C & C++",
+  "defaultOpen": true,
+  "pages": [
+    "getting-started",
+    "codegen-and-build",
+    "cpp-api",
+    "c-abi"
+  ]
+}

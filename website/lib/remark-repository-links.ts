@@ -15,13 +15,15 @@ export function remarkRepositoryLinks() {
       const target = path.resolve(path.dirname(file.path), decodeURIComponent(pathname));
       if (!existsSync(target)) throw new Error(`Broken link in ${file.path}: ${node.url}`);
 
-      const relative = path.relative(docs, target);
-      if (!relative.startsWith('..') && !relative.startsWith('evidence/') && /\.mdx?$/.test(relative)) {
-        const slug = relative.replace(/\.mdx?$/, '').replace(/(^|\/)index$/, '');
-        node.url = `/docs/${slug}${suffix}`;
+      const relative = path.relative(docs, target).replace(/\\/g, '/');
+      const docMatch = relative.match(/^(.*?)(?:\.(en|zh))?\.mdx?$/);
+      if (!relative.startsWith('..') && !relative.startsWith('evidence/') && docMatch) {
+        const locale = docMatch[2] ?? 'en';
+        const slug = docMatch[1].replace(/(^|\/)index$/, '');
+        node.url = slug ? `/${locale}/docs/${slug}${suffix}` : `/${locale}/docs${suffix}`;
       } else {
         const kind = statSync(target).isDirectory() ? 'tree' : 'blob';
-        node.url = `https://github.com/fanyang89/grpc-lite/${kind}/main/${path.relative(root, target)}${suffix}`;
+        node.url = `https://github.com/fanyang89/grpc-lite/${kind}/main/${path.relative(root, target).replace(/\\/g, '/')}${suffix}`;
       }
     });
   };

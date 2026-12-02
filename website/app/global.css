@@ -10,6 +10,16 @@ body {
   overflow-wrap: anywhere;
 }
 
+.prose th {
+  white-space: nowrap;
+}
+
+.prose :is(th, td) > code {
+  overflow-wrap: normal;
+  word-break: normal;
+  white-space: nowrap;
+}
+
 .hero-grid {
   background-image: linear-gradient(to right, var(--color-fd-border) 1px, transparent 1px),
     linear-gradient(to bottom, var(--color-fd-border) 1px, transparent 1px);

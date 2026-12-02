@@ -1,0 +1,10 @@
+{
+  "title": "Operations",
+  "defaultOpen": true,
+  "pages": [
+    "resource-limits",
+    "tuning-and-snapshots",
+    "profiling",
+    "upgrading"
+  ]
+}

@@ -1,6 +1,6 @@
 # C/C++ validation notes
 
-User integration starts in [the C/C++ guide](../docs/c-cpp-api.md).
+User integration starts in [the C/C++ guide](../docs/c-cpp/getting-started.md).
 
 ## Released C ABI baseline
 

@@ -1,44 +1,54 @@
 ---
-title: Getting started
+title: Introduction
 description: A lightweight, streaming-first gRPC runtime for Zig, C, and C++.
 ---
 
-# Getting started
+# Introduction
 
-grpc-lite is a lightweight gRPC runtime with raw unary and full-duplex streaming,
-explicit ownership, and bounded backpressure. nghttp2 owns HTTP/2; libxev owns
-sockets and the event loop.
+**grpc-lite** is a lightweight, streaming-first gRPC runtime for Zig, C, and C++. It is wire-compatible with standard HTTP/2 gRPC peers while keeping memory ownership and bounded backpressure explicit.
 
-## Choose your API
+Unlike full-stack gRPC runtimes, grpc-lite omits service config, xDS, interceptors, and implicit background schedulers to keep resource overhead predictable. Memory allocators, concurrency budgets, and retry policies stay under application control.
 
-- **[Zig](zig-api.md)** — native transport, raw protobuf bytes, optional typed
-  zig-protobuf adapters, and optional TLS/mTLS.
-- **[C and C++](c-cpp-api.md)** — stable C ABI and a focused grpcpp-shaped synchronous
-  facade. Release-generated C bundles build with CMake without Zig on Linux x86_64
-  and ARM64; these bundles support cleartext transport only.
+The transport core is built on **nghttp2** (HTTP/2 framing, HPACK, stream state, and flow control), **libxev** (sockets and event loops), and **c-ares** (async DNS resolution and Happy Eyeballs). For server workloads, grpc-lite also includes `nanozlog`-backed async global logging, lock-free operational metrics, concurrency resource caps, a low-overhead hardware cycle clock (`fast_clock`), and optional `tcmalloc` / `gperftools` profiling and sampling so a single dependency covers core production runtime needs.
 
-## Integrate with Zig
+## Core differences from full gRPC
 
-Use grpc-lite as a dependency of **your application**. The
-[Zig quickstart](zig-quickstart.md) walks through:
+If you are coming from `grpc-go`, `grpc-core`, or `grpcpp`, here is how the runtime models compare:
 
-1. Adding the package with `zig fetch --save` and wiring it into `build.zig`.
-2. Defining messages and a service in a `.proto` file.
-3. Generating Zig code as part of your application's build.
-4. Implementing a typed server and calling it with a typed client.
+| Dimension | grpc-lite | Full gRPC (`grpc-core` / `grpc-go`) |
+| --- | --- | --- |
+| Transport core | Minimal Zig + nghttp2 + libxev core | Full-featured core with full policy and plugin layers |
+| Streaming & flow control | Supports unary, client streaming, server streaming, and bidirectional streaming with explicit bounded queues and two-way backpressure | Supports all four cardinalities with internal runtime buffering and HTTP/2 flow control |
+| Ownership & memory | Explicit allocators, deterministic `deinit`, and bounded quota caps | Runtime manages internal buffer pools and lifecycles |
+| Protobuf dependency | Optional (disable codegen to send raw Protobuf wire bytes directly) | Tightly coupled in most language stacks |
+| Feature scope | Curated interoperable subset; excludes retries, xDS, reflection, and health services | Covers the complete gRPC specification |
 
-Build and run with `zig build` and `zig build run`. You do not need a grpc-lite
-checkout or its maintainer tasks. If your application already handles protobuf wire
-bytes, the [raw Zig API](zig-api.md) is also available without protobuf code generation.
+## Recommended reading order
 
-For C/C++, follow the [C/C++ integration guide](c-cpp-api.md).
+The documentation moves from build integration and code generation to RPC patterns and production tuning. Pick the path for your language:
+
+### Zig users
+
+1. [Getting started](zig/getting-started.md) — Add the dependency, configure `build.zig`, and run your first local loopback example.
+2. [Protobuf & code generation](zig/protobuf.md) — Write `.proto` files, generate Zig types and service bindings at build time (or disable Protobuf for raw bytes).
+3. **Making calls:** Start with [Unary calls & Channel](zig/channels-and-unary.md) to connect with `Channel` and send requests, move to [Streaming calls](zig/streaming.md) for multi-message flows, or use [Task-based RPCs (`std.Io` / `zio`)](zig/task-based.md) if you prefer sequential code over callbacks.
+4. **Advanced configuration:** [Servers](zig/servers.md), [Metadata, status & compression](zig/metadata-and-status.md), and [TLS & mTLS](zig/tls.md).
+
+### C & C++ users
+
+1. [Getting started](c-cpp/getting-started.md) — Set up CMake with a no-Zig transpiled-C bundle or an installed prefix and run your first typed C++ example.
+2. [Codegen & CMake builds](c-cpp/codegen-and-build.md) — Generate service bindings with `protoc-gen-grpc_lite_cpp`, configure offline builds, Abseil policy, and sanitizers.
+3. [C++ API](c-cpp/cpp-api.md) — Use the synchronous `grpcpp` facade (unary, streaming, and application executors) or the low-level RAII C++ API.
+4. [C ABI & pure C](c-cpp/c-abi.md) — Call raw-byte RPCs from C, inspect versioned ABI compatibility rules, and manage durable channels.
+
+### Operations & production
+
+- [Resource limits](operations/resource-limits.md) — Configure client concurrency budgets, stream buffer capacities, and server connection limits.
+- [Metrics & tuning](operations/tuning-and-snapshots.md) — Read operational metrics and lifecycle logs, run tuning experiments, and diagnose overload.
+- [tcmalloc & profiling](operations/profiling.md) — Enable `tcmalloc`, run gperftools CPU/heap profiling and guarded sampling, inspect `fast_clock`, and run benchmarks.
+- [Upgrading](operations/upgrading.md) — Review the supported surface inventory, ABI compatibility rules, and upgrade checklists.
 
 ## Next steps
 
-- Read the [Zig API guide](zig-api.md) for streaming, deadlines, metadata, and TLS.
-- Follow the [C/C++ guide](c-cpp-api.md) for release bundles and service generation.
-- Review [capacity tuning](capacity-tuning.md) before sizing production workloads.
-- Check [compatibility](compatibility.md) for supported platforms and gRPC features.
-
-grpc-lite targets a selected gRPC subset: automatic RPC retries, reflection,
-xDS, and the full grpcpp API are out of scope.
+- Read [Compatibility & scope](compatibility.md) for platform requirements, interoperability coverage, and unsupported features.
+- Jump into the [Zig quickstart](zig/getting-started.md) or [C & C++ quickstart](c-cpp/getting-started.md) to build your first example.

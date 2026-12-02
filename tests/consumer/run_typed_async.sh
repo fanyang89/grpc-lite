@@ -67,10 +67,10 @@ import shutil
 import sys
 
 package, consumer = map(Path, sys.argv[1:])
-blocks = re.findall(r"```zig\n(.*?)\n```", (package / "docs/zig-async.md").read_text(), re.S)
+blocks = re.findall(r"```zig\n(.*?)\n```", (package / "docs/zig/task-based.md").read_text(), re.S)
 builds = [block for block in blocks if 'const grpc_build = @import("grpc_lite");' in block]
 if len(builds) != 1:
-    raise SystemExit("expected exactly one standalone build.zig in docs/zig-async.md")
+    raise SystemExit("expected exactly one standalone build.zig in docs/zig/task-based.md")
 (consumer / "build.zig").write_text(builds[0] + "\n")
 shutil.copy2(package / "examples/zio_typed.zig", consumer / "src/main.zig")
 shutil.copy2(package / "proto/echo.proto", consumer / "proto/echo.proto")

@@ -68,7 +68,10 @@ class CheckReleaseVersionTest(unittest.TestCase):
             "CMakeLists.txt",
             "cmake/grpc_liteConfigVersion.cmake",
             "README.md",
-            "docs/c-cpp-reference.md",
+            "docs/c-cpp/codegen-and-build.md",
+            "docs/c-cpp/codegen-and-build.zh.md",
+            "docs/c-cpp/cpp-api.md",
+            "docs/c-cpp/cpp-api.zh.md",
         ):
             self.replace(name, self.version, "999.0.0")
         result = self.check("--tag", "v999.0.0")
@@ -102,7 +105,11 @@ class CheckReleaseVersionTest(unittest.TestCase):
                 )
 
     def test_documentation_mismatch_including_one_stale_example(self):
-        for name in ("README.md", "docs/c-cpp-reference.md"):
+        for name in (
+            "README.md",
+            "docs/c-cpp/codegen-and-build.md",
+            "docs/c-cpp/codegen-and-build.zh.md",
+        ):
             with self.subTest(name=name):
                 self.replace(
                     name,
