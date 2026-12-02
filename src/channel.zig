@@ -1,4 +1,5 @@
 const std = @import("std");
+const connect_race = @import("connect_race.zig");
 const builtin = @import("builtin");
 const build_options = @import("grpc_lite_options");
 const c = @import("c.zig").api;
@@ -778,6 +779,8 @@ const ConnectionState = enum { resolving, connecting, handshaking, active, drain
 const ResolveState = enum { idle, pending, ready, failed, cancelled };
 
 const TestObserver = if (builtin.is_test) struct {
+    stall_first_candidate: bool = false,
+    race_started: std.atomic.Value(bool) = .init(false),
     fail_socket_init: bool = false,
     // Per-channel one-shot faults; dormant unless a test arms them.
     fail_admission_notify: std.atomic.Value(bool) = .init(false),
@@ -886,6 +889,8 @@ const Impl = struct {
     resolve_state: ResolveState = .idle,
     resolved_addresses: []std.Io.net.IpAddress = &.{},
     next_address: usize = 0,
+    race_ready: bool = false,
+    connect_race: ?*connect_race.Race = null,
     connection_generation: std.atomic.Value(usize) = .init(0),
     // Loop-owned attempt classification must not depend on the wrapping I/O generation.
     tcp_attempt: enum { none, initial, subsequent } = .none,
@@ -1961,6 +1966,16 @@ fn runLoop(impl: *Impl) void {
 }
 
 fn startConnection(impl: *Impl) !void {
+    if (impl.race_ready) {
+        impl.race_ready = false;
+        impl.connection_state = .connecting;
+        impl.next_address = impl.resolved_addresses.len;
+        const race = try connect_race.Race.create(impl.allocator, &impl.loop, impl.resolved_addresses, impl, onRaceComplete, onRaceAttempt);
+        impl.connect_race = race;
+        if (comptime builtin.is_test) race.stall_first = impl.test_observer.stall_first_candidate;
+        race.start();
+        return;
+    }
     const tcp = while (true) {
         const address = impl.literal_address orelse address: {
             switch (impl.resolve_state) {
@@ -1987,7 +2002,18 @@ fn startConnection(impl: *Impl) !void {
         };
         break .{ .socket = socket, .address = address };
     };
-    impl.tcp = tcp.socket;
+    prepareConnection(impl, tcp.socket) catch {
+        beginStop(impl, "connection setup failed");
+        return;
+    };
+    impl.connect_active = true;
+    impl.recordTcpConnectAttempt();
+    impl.tcp.connect(&impl.loop, &impl.connect_completion, tcp.address, Impl, impl, onConnect);
+    observeTestIo(impl);
+}
+
+fn prepareConnection(impl: *Impl, tcp: xev.TCP) !void {
+    impl.tcp = tcp;
     impl.tcp_initialized = true;
     impl.close_submitted = false;
     impl.close_completed = false;
@@ -1995,22 +2021,46 @@ fn startConnection(impl: *Impl) !void {
     impl.connection_state = .connecting;
     _ = impl.connection_generation.fetchAdd(1, .monotonic);
 
-    initializeSession(impl) catch {
-        beginStop(impl, "connection setup failed");
-        return;
-    };
+    try initializeSession(impl);
     if (comptime build_options.tls) {
         if (impl.tls_config) |config| {
-            impl.tls_session = tls_record.Session.create(impl.allocator, config, impl.host) catch {
-                beginStop(impl, "TLS setup failed");
-                return;
-            };
+            impl.tls_session = try tls_record.Session.create(impl.allocator, config, impl.host);
         }
     }
-    impl.connect_active = true;
+}
+
+fn onRaceAttempt(context: ?*anyopaque) bool {
+    const impl: *Impl = @ptrCast(@alignCast(context.?));
     impl.recordTcpConnectAttempt();
-    impl.tcp.connect(&impl.loop, &impl.connect_completion, tcp.address, Impl, impl, onConnect);
-    observeTestIo(impl);
+    if (comptime builtin.is_test) impl.test_observer.race_started.store(true, .release);
+    return impl.tcp_attempt == .initial;
+}
+
+fn onRaceComplete(context: ?*anyopaque, result: connect_race.Result) void {
+    const impl: *Impl = @ptrCast(@alignCast(context.?));
+    impl.connect_race = null;
+    switch (result) {
+        .connected => |winner| {
+            impl.tcp_attempt = if (winner.initial) .initial else .subsequent;
+            // Keep the other candidates available for the existing sequential
+            // fallback if TLS rejects the TCP winner. No RPC has been sent yet.
+            for (impl.resolved_addresses, 0..) |address, index| {
+                if (std.meta.eql(address, winner.address)) {
+                    std.mem.copyBackwards(std.Io.net.IpAddress, impl.resolved_addresses[1 .. index + 1], impl.resolved_addresses[0..index]);
+                    impl.resolved_addresses[0] = winner.address;
+                    impl.next_address = 1;
+                    break;
+                }
+            }
+            prepareConnection(impl, winner.tcp) catch {
+                beginStop(impl, "connection setup failed");
+                return;
+            };
+            _ = onConnect(impl, &impl.loop, &impl.connect_completion, winner.tcp, {});
+        },
+        .failed => scheduleReconnect(impl, "connection failed"),
+        .cancelled => submitCloseIfReady(impl, &impl.loop),
+    }
 }
 
 fn initCandidateSocket(impl: *Impl, address: std.Io.net.IpAddress) !xev.TCP {
@@ -2031,6 +2081,7 @@ fn onResolved(context: ?*anyopaque, result: cares_adapter.ResolveResult) void {
             impl.resolved_addresses = addresses;
             impl.next_address = 0;
             impl.resolve_state = .ready;
+            impl.race_ready = true;
         },
         .failed => impl.resolve_state = .failed,
         .cancelled => impl.resolve_state = .cancelled,
@@ -2056,6 +2107,7 @@ fn clearResolvedAddresses(impl: *Impl) void {
     impl.resolved_addresses = &.{};
     impl.next_address = 0;
     impl.resolve_state = .idle;
+    impl.race_ready = false;
 }
 
 fn initializeSession(impl: *Impl) !void {
@@ -2095,7 +2147,7 @@ fn onConnect(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, res
     defer submitCloseIfReady(impl, loop);
     result catch {
         if (impl.literal_address != null) {
-            failConnectionCandidate(impl, "connection failed");
+            handleTransportFailure(impl, "connection failed");
         } else {
             if (impl.session) |session| c.nghttp2_session_del(session);
             impl.session = null;
@@ -2106,7 +2158,7 @@ fn onConnect(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, res
         return .disarm;
     };
     socket_options.enableTcpNoDelay(impl.tcp.fd) catch {
-        failConnectionCandidate(impl, "connection failed");
+        handleTransportFailure(impl, "connection failed");
         return .disarm;
     };
     impl.mutex.lockUncancelable(syncIo());
@@ -2124,12 +2176,12 @@ fn onConnect(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, res
         impl.connection_state = .handshaking;
         const handshake_deadline = nowNs() +| impl.tls_handshake_timeout_ns;
         deadlineHeapInsertOrUpdate(impl, .{ .tls_handshake = impl }, handshake_deadline) catch {
-            failConnectionCandidate(impl, "TLS handshake failed");
+            handleTransportFailure(impl, "TLS handshake failed");
             return .disarm;
         };
         impl.tls_handshake_deadline_ns = handshake_deadline;
         driveTlsHandshake(impl) catch {
-            failConnectionCandidate(impl, "TLS handshake failed");
+            handleTransportFailure(impl, "TLS handshake failed");
         };
         scheduleDeadlineTimer(impl);
         return .disarm;
@@ -2191,7 +2243,7 @@ fn onAsync(impl_: ?*Impl, _: *xev.Loop, _: *xev.Completion, result: xev.Async.Wa
         },
         .handshaking => {
             if (impl.tls_handshake_needs_write) {
-                driveTlsHandshake(impl) catch failConnectionCandidate(impl, "TLS handshake failed");
+                driveTlsHandshake(impl) catch handleTransportFailure(impl, "TLS handshake failed");
             }
             scheduleDeadlineTimer(impl);
         },
@@ -2990,7 +3042,7 @@ fn onRead(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, _: xev
     const bytes_read = result catch {
         if (impl.connection_state == .closing or impl.stopping_on_loop) return .disarm;
         if (impl.connection_state == .handshaking) {
-            failConnectionCandidate(impl, "TLS handshake failed");
+            handleTransportFailure(impl, "TLS handshake failed");
             return .disarm;
         }
         closeOrReconnectAfterReadFailure(impl, "connection closed");
@@ -2999,7 +3051,7 @@ fn onRead(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, _: xev
     if (bytes_read == 0) {
         if (impl.connection_state == .closing or impl.stopping_on_loop) return .disarm;
         if (impl.connection_state == .handshaking) {
-            failConnectionCandidate(impl, "TLS handshake failed");
+            handleTransportFailure(impl, "TLS handshake failed");
             return .disarm;
         }
         if (comptime build_options.tls) {
@@ -3013,14 +3065,14 @@ fn onRead(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, _: xev
         if (impl.tls_session) |tls_session| {
             tls_session.feedCiphertext(impl.read_buffer[0..bytes_read]) catch {
                 if (impl.connection_state == .handshaking)
-                    failConnectionCandidate(impl, "TLS handshake failed")
+                    handleTransportFailure(impl, "TLS handshake failed")
                 else
                     closeOrReconnectAfterReadFailure(impl, "TLS connection failed");
                 return .disarm;
             };
             if (impl.connection_state == .handshaking) {
                 driveTlsHandshake(impl) catch {
-                    failConnectionCandidate(impl, "TLS handshake failed");
+                    handleTransportFailure(impl, "TLS handshake failed");
                     return .disarm;
                 };
             } else {
@@ -3644,7 +3696,7 @@ fn expireDeadlines(impl: *Impl, now: u64) !void {
                 if (impl.tls_handshake_deadline_ns != entry.expires_at_ns) continue;
                 impl.tls_handshake_deadline_ns = null;
                 if (impl.connection_state != .handshaking or impl.tls_session == null) continue;
-                failConnectionCandidate(impl, "TLS handshake timed out");
+                handleTransportFailure(impl, "TLS handshake timed out");
             },
             .reconnect => |target_impl| {
                 std.debug.assert(target_impl == impl);
@@ -3720,6 +3772,8 @@ fn beginReconnect(impl: *Impl) void {
 
 fn handleTransportFailure(impl: *Impl, reason: []const u8) void {
     if (impl.stopping_on_loop or impl.connection_state == .closing or impl.connection_state == .backing_off) return;
+    if (impl.connection_state == .connecting or impl.connection_state == .handshaking)
+        return failConnectionCandidate(impl, reason);
     if (!canReconnect(impl)) {
         impl.logger.write(.err, "channel stopped target={s} reason={s}", .{ impl.authority, reason });
         beginStop(impl, reason);
@@ -3866,13 +3920,6 @@ fn failConnectionCandidate(impl: *Impl, reason: []const u8) void {
     } else {
         impl.reconnect_after_close = false;
     }
-    // TLS can activate successfully and then fail its immediate plaintext read.
-    // Consume the active gauge once, shared with the ordinary failure path.
-    if (impl.reconnect_after_close) {
-        impl.serialized_allocator.operational.retireForRecovery();
-    } else {
-        impl.serialized_allocator.operational.setConnectionActive(false);
-    }
     impl.connection_state = .closing;
     impl.connected = false;
     if (impl.session) |session| {
@@ -3894,6 +3941,7 @@ fn failConnectionCandidate(impl: *Impl, reason: []const u8) void {
 }
 
 fn submitCloseIfReady(impl: *Impl, loop: *xev.Loop) void {
+    if (impl.connect_race != null) return;
     if (!impl.tcp_initialized) {
         if (impl.stopping_on_loop and
             !impl.connect_active and
@@ -3981,6 +4029,7 @@ fn beginStop(impl: *Impl, reason: []const u8) void {
     clearTlsHandshakeDeadline(impl);
     clearReconnectDeadline(impl);
     if (impl.resolver_initialized) impl.resolver.shutdown();
+    if (impl.connect_race) |race| race.cancel();
     impl.mutex.lockUncancelable(syncIo());
     impl.accepting_streams = false;
     if (impl.state == .starting) {
@@ -7759,6 +7808,22 @@ test "IPv6 literals bypass DNS and carry unary and bidirectional messages" {
 }
 
 const TestCandidates = if (builtin.is_test) struct {
+    fn racingIpv6(impl: *Impl) !void {
+        try ipv6(impl);
+        impl.race_ready = true;
+        impl.test_observer.stall_first_candidate = true;
+    }
+
+    fn racingIpv4(impl: *Impl) !void {
+        try ipv4(impl);
+        impl.race_ready = true;
+        impl.test_observer.stall_first_candidate = true;
+    }
+
+    fn racingOffline(impl: *Impl) !void {
+        try racingIpv6(impl);
+        impl.resolved_addresses[1].ip6.port = 0;
+    }
     fn ipv6(impl: *Impl) !void {
         impl.resolved_addresses = try impl.allocator.dupe(std.Io.net.IpAddress, &.{
             try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0),
@@ -7803,9 +7868,9 @@ test "mixed DNS candidates fall back after connect and socket creation failures"
     };
     var runtime = try Runtime.init();
     defer runtime.deinit();
-    for (0..3) |scenario| {
+    for (0..5) |scenario| {
         var handler: Handler = .{};
-        var test_server = try server.Server.init(std.testing.allocator, .{ .host = if (scenario == 0) "::1" else "127.0.0.1" });
+        var test_server = try server.Server.init(std.testing.allocator, .{ .host = if (scenario == 0 or scenario == 3) "::1" else "127.0.0.1" });
         defer test_server.deinit();
         try test_server.registerUnary("/test.Dns/Fallback", service.UnaryHandler.bind(Handler, &handler, Handler.handle));
         try test_server.start();
@@ -7814,6 +7879,8 @@ test "mixed DNS candidates fall back after connect and socket creation failures"
         var channel = try Channel.initConfigured(std.testing.allocator, target, .{ .runtime = &runtime }, switch (scenario) {
             0 => TestCandidates.ipv6,
             1 => TestCandidates.ipv4,
+            3 => TestCandidates.racingIpv6,
+            4 => TestCandidates.racingIpv4,
             else => TestCandidates.unavailableFamily,
         });
         defer channel.deinit();
@@ -7888,6 +7955,38 @@ test "mixed candidate switching drains shutdown and expired unary calls" {
         try std.testing.expectEqual(@as(usize, 0), channel.impl.deadline_heap.items.len);
         try std.testing.expectEqual(@as(usize, 0), channel.impl.streams.count());
     }
+}
+
+test "shutdown drains racing connects after a pending unary deadline" {
+    const Capture = struct {
+        done: std.atomic.Value(bool) = .init(false),
+        code: status.Code = .unknown,
+        fn complete(context: ?*anyopaque, result: call.AsyncResult) void {
+            const self: *@This() = @ptrCast(@alignCast(context.?));
+            self.code = result.status.code;
+            self.done.store(true, .release);
+        }
+    };
+    var runtime = try Runtime.init();
+    defer runtime.deinit();
+    var channel = try Channel.initConfigured(std.testing.allocator, "race.invalid:12345", .{
+        .runtime = &runtime,
+        .reconnect = .{ .allow_initial_offline = true },
+    }, TestCandidates.racingOffline);
+    defer channel.deinit();
+    try std.testing.expect(waitForTestFlag(&channel.impl.test_observer.race_started, 5 * std.time.ns_per_s));
+    var capture: Capture = .{};
+    try channel.callUnaryAsync("/test.Dns/Unsent", "request", .{ .timeout_ns = 1 }, .{
+        .context = &capture,
+        .on_complete = Capture.complete,
+    });
+    try std.testing.expect(waitForTestFlag(&capture.done, 5 * std.time.ns_per_s));
+    try std.testing.expectEqual(status.Code.deadline_exceeded, capture.code);
+    channel.shutdown();
+    channel.wait();
+    try std.testing.expect(channel.impl.connect_race == null);
+    try std.testing.expect(!channel.impl.tcp_initialized);
+    try std.testing.expectEqual(@as(usize, 0), channel.impl.deadline_heap.items.len);
 }
 
 test "channel resolves an IPv4 hostname with c-ares" {
@@ -9719,6 +9818,57 @@ test "TLS unary verifies DNS and IPv6 IP SANs and rejects a missing IPv6 SAN" {
     }
 }
 
+test "TLS failure of the racing TCP winner falls back without replay" {
+    if (!build_options.tls) return error.SkipZigTest;
+    const server = @import("server.zig");
+    const service = @import("service.zig");
+    const certificate = @embedFile("testdata/localhost-cert.pem");
+    const Handler = struct {
+        calls: usize = 0,
+        fn handle(self: *@This(), allocator: std.mem.Allocator, _: *service.ServerContext, request: []const u8) !service.UnaryResponse {
+            self.calls += 1;
+            return service.UnaryResponse.ok(allocator, request);
+        }
+        fn configure(impl: *Impl) !void {
+            try TestCandidates.ipv6(impl);
+            impl.resolved_addresses[0].ip4.port = impl.port;
+            impl.race_ready = true;
+        }
+    };
+    // A reachable cleartext endpoint wins TCP, but cannot satisfy TLS.
+    var incompatible = try server.Server.init(std.testing.allocator, .{ .host = "127.0.0.1" });
+    defer incompatible.deinit();
+    try incompatible.start();
+    var handler: Handler = .{};
+    var compatible = try server.Server.init(std.testing.allocator, .{
+        .host = "::1",
+        .port = try incompatible.port(),
+        .tls = .{ .certificate_chain_pem = certificate, .private_key_pem = @embedFile("testdata/localhost-key.pem") },
+    });
+    defer compatible.deinit();
+    try compatible.registerUnary("/test.Tls/Fallback", service.UnaryHandler.bind(Handler, &handler, Handler.handle));
+    try compatible.start();
+    var runtime = try Runtime.init();
+    defer runtime.deinit();
+    var buffer: [64]u8 = undefined;
+    const target = try std.fmt.bufPrint(&buffer, "localhost:{d}", .{try compatible.port()});
+    var channel = try Channel.initConfigured(std.testing.allocator, target, .{
+        .runtime = &runtime,
+        .tls = .{ .ca_certificates_pem = certificate, .handshake_timeout_ns = std.time.ns_per_s },
+    }, Handler.configure);
+    defer channel.deinit();
+    var result = try channel.callUnary(std.testing.allocator, "/test.Tls/Fallback", "once", .{ .timeout_ns = 5 * std.time.ns_per_s });
+    defer result.deinit();
+    try std.testing.expect(result.status.isOk());
+    try std.testing.expectEqualStrings("once", result.payload);
+    channel.shutdown();
+    channel.wait();
+    compatible.shutdown();
+    compatible.wait();
+    try std.testing.expectEqual(@as(usize, 1), handler.calls);
+    try std.testing.expectEqual(@as(u64, 1), channel.operationalStats().reconnect_attempts);
+}
+
 test "channel and server exchange a unary call over TLS" {
     if (!build_options.tls) return error.SkipZigTest;
     for ([_]usize{ 4096, 64 * 1024 }) |high| try testTlsUnaryBatches(high);
@@ -11522,6 +11672,30 @@ test "operational reconnect classification survives transport generation rollove
     }
 }
 
+test "handshake write failure preserves the next DNS candidate" {
+    var host = [_:0]u8{'x'};
+    var owner: SerializedAllocator = undefined;
+    var impl: Impl = undefined;
+    initTestImpl(&impl, &owner, host[0..1 :0]);
+    impl.literal_address = null;
+    impl.resolved_addresses = try impl.allocator.dupe(std.Io.net.IpAddress, &.{
+        try .parseIp6("::1", 1), try .parseIp4("127.0.0.1", 1),
+    });
+    defer clearResolvedAddresses(&impl);
+    impl.next_address = 1;
+    impl.connection_state = .handshaking;
+    defer impl.writes.deinit(impl.allocator);
+    defer drainWriteRequestPool(&impl);
+    const bytes = try impl.allocator.dupe(u8, "handshake");
+    const write = try acquireWriteRequest(&impl, bytes);
+    try impl.writes.put(impl.allocator, write, {});
+    impl.queued_write_bytes = bytes.len;
+    _ = onWrite(write, &impl.loop, undefined, undefined, .{ .slice = bytes }, error.Canceled);
+    try std.testing.expectEqual(.closing, impl.connection_state);
+    try std.testing.expect(!impl.reconnect_after_close and !impl.stopping_on_loop);
+    try std.testing.expectEqual(@as(usize, 1), impl.resolved_addresses.len - impl.next_address);
+}
+
 test "operational recovery counts post-activation TLS receive failure once" {
     var host = [_:0]u8{'x'};
     var owner: SerializedAllocator = undefined;
@@ -11531,17 +11705,23 @@ test "operational recovery counts post-activation TLS receive failure once" {
 
     // No usable transport yet: an initial handshake/candidate failure is excluded.
     impl.connection_state = .handshaking;
-    failConnectionCandidate(&impl, "TLS handshake failed");
+    handleTransportFailure(&impl, "TLS handshake failed");
     try std.testing.expectEqual(@as(u64, 0), owner.operational.snapshot().reconnect_transport_failure);
 
-    // driveTlsHandshake activates before receiveTlsPlaintext; its callers route
-    // an immediate read error to failConnectionCandidate, not handleTransportFailure.
+    // A queued call can already have a stream ID when the first TLS read fails.
+    const operation = try Operation.init(&impl, "/test.Echo/Unary", "", .{});
+    defer operation.deinit();
+    defer impl.operations.deinit(impl.allocator);
+    operation.stream_id = 1;
+    try impl.operations.put(impl.allocator, operation.stream_id, operation);
     impl.connection_state = .active;
     impl.recordConnectionActivation();
-    failConnectionCandidate(&impl, "TLS handshake failed");
+    handleTransportFailure(&impl, "TLS handshake failed");
+    try std.testing.expect(operation.done);
+    try std.testing.expectEqual(status.Code.unavailable, operation.response_code);
+    try std.testing.expectEqual(@as(usize, 0), impl.operations.count());
     try std.testing.expectEqual(@as(u64, 1), owner.operational.snapshot().reconnect_transport_failure);
     try std.testing.expectEqual(@as(u64, 0), owner.operational.snapshot().active_connections);
-    failConnectionCandidate(&impl, "duplicate candidate failure");
     handleTransportFailure(&impl, "duplicate transport failure");
     try std.testing.expectEqual(@as(u64, 1), owner.operational.snapshot().reconnect_transport_failure);
 
@@ -11550,7 +11730,7 @@ test "operational recovery counts post-activation TLS receive failure once" {
     impl.connection_state = .active;
     impl.recordConnectionActivation();
     handleTransportFailure(&impl, "connection failed");
-    failConnectionCandidate(&impl, "duplicate candidate failure");
+    handleTransportFailure(&impl, "duplicate candidate failure");
     try std.testing.expectEqual(@as(u64, 2), owner.operational.snapshot().reconnect_transport_failure);
     try std.testing.expectEqual(@as(u64, 0), owner.operational.snapshot().active_connections);
 }
