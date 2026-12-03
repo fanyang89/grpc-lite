@@ -2,7 +2,6 @@
 """Dependency preparation regressions, including real Zig content validation."""
 
 import importlib.util
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -72,7 +71,7 @@ class ClosureTest(unittest.TestCase):
     def test_transitive_lazy_path_dependencies_cache_and_corruption(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(root / "hash-cache"))
+            env = deps.isolated_fetch_env(root / "hash-cache")
 
             def package(name, dependencies=""):
                 source = root / name

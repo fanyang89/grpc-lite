@@ -133,13 +133,26 @@ def lazy_protoc_platform(dep):
     return protoc[2] if dep.get("lazy") and protoc else None
 
 
+def isolated_fetch_env(cache):
+    # Share Zig 0.17 compiler artifacts (including maker), never package archives.
+    shared = Path(
+        os.environ.get("ZIG_GLOBAL_CACHE_DIR", ".zig-cache/dependencies")
+    ).resolve()
+    cache.mkdir()
+    for name in ("b", "h", "o", "z"):
+        (shared / name).mkdir(parents=True, exist_ok=True)
+        (cache / name).symlink_to(shared / name, target_is_directory=True)
+    env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(cache))
+    env.pop("ZIG_LOCAL_PKG_DIR", None)
+    return env
+
+
 def prepare(root, store, *, system_protoc=False, reuse_from=None):
     store.mkdir(parents=True, exist_ok=True)
     visited = set()
     with tempfile.TemporaryDirectory(prefix="verify-", dir=store) as temporary:
         temporary = Path(temporary)
-        env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(temporary / "global"))
-        env.pop("ZIG_LOCAL_PKG_DIR", None)
+        env = isolated_fetch_env(temporary / "global")
 
         def visit(manifest):
             for dep in dependencies(manifest):
