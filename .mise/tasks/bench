@@ -9,6 +9,7 @@
 #USAGE flag "--warmup <duration>" help="Warmup duration" default="1s"
 #USAGE flag "--duration <duration>" help="Measurement duration" default="3s"
 #USAGE flag "--streams <count>" help="Concurrent workers or streams" default="1"
+#USAGE flag "--arrival-rate <rate>" help="Scheduled raw unary RPCs per second across all channels"
 #USAGE flag "--channels <count>" help="Client channels" default="1"
 #USAGE flag "--reactors <count>" help="Server reactor threads" default="1"
 #USAGE flag "--pipeline <count>" help="Outstanding messages per throughput stream" default="32"
@@ -106,6 +107,9 @@ args=(
   --payload-pattern="${usage_payload_pattern}"
   --compression="${usage_compression}"
 )
+if [[ -n "${usage_arrival_rate:-}" ]]; then
+  args+=(--arrival-rate="${usage_arrival_rate}")
+fi
 if [[ -n "${usage_output:-}" ]]; then
   mkdir -p "$(dirname "${usage_output}")"
   args+=(--output="${usage_output}")

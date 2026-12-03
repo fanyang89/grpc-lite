@@ -139,6 +139,19 @@ mise run bench-all
 - **Counters track completed exchanges and app payloads:** Counts measure exchanges completed after warmup rather than queued sends, and byte rates reflect application payload bytes rather than HTTP/2 wire bytes (`unary` counts RPCs; bidirectional scenarios count stream messages). Typed unary runs include Protobuf serialization and worker-thread dispatch, so do not equate them directly with raw transport throughput.
 - **Fixed-concurrency pacing:** The harness awaits in-flight completion before issuing the next batch and drains eligible calls during shutdown; percentiles/means may use deterministic reservoir sampling. Match load shape, hardware, allocator, and build mode across comparisons, and configure at least as many `Channel`s as `reactor_count` when testing multi-reactor scaling.
 
+For fixed arrivals, run `mise run bench -- --arrival-rate=1000 --streams=32` (raw unary only).
+The rate is shared across channels; `--streams` caps outstanding RPCs. Warmup uses the same rate.
+Each window schedules its first arrival at its start and excludes its end. After a late wakeup,
+only the newest due arrival can be sent. Older arrivals (`rejected_missed`), a full slot pool
+(`rejected_capacity`), and local channel admission rejections (`rejected_admission`) are never retried.
+No arrivals queue up. At measurement end, scheduling stops; outstanding calls get up to 5 seconds to drain before channel shutdown.
+
+`offered = completed + rejected + timed_out + failed` counts arrivals scheduled in the measurement
+window, including those that finish during drain. `latency` measures only successful calls, from
+scheduled arrival to completion. Read it alongside the rejection and timeout counts: missed arrivals
+can indicate a slow load generator. Rejections alone do not fail a run. RPC failures, timeouts, and
+an expired drain produce JSON before the client exits with an error.
+
 ## Next steps
 
 - Combine operational metrics with `tcmalloc` stats during controlled sweeps in [Metrics & tuning](tuning-and-snapshots.md).

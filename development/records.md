@@ -439,7 +439,9 @@ Reported bytes are application request and response payloads, not HTTP/2 wire by
 unary is event-driven; typed unary uses blocking worker slots and also includes protobuf
 costs, so these modes are not a pure transport comparison.
 
-The harness is closed-loop with fixed concurrency. Exchanges beginning inside the
+The default load model is closed-loop with fixed concurrency. Raw unary also supports
+`--arrival-rate` for fixed-rate arrivals; see [benchmark pacing and counters](../docs/operations/profiling.md#interpreting-benchmark-results).
+In closed-loop runs, exchanges beginning inside the
 measurement window remain eligible during bounded drain. `min_us` and `max_us` cover all
 eligible latency; percentiles and mean may use the deterministic reservoir. Clock fields
 report whether libcpucycles passed stability checks or fell back to `CLOCK_MONOTONIC`.

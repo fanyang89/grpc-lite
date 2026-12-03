@@ -67,6 +67,7 @@ const Config = struct {
     warmup_ns: u64 = std.time.ns_per_s,
     duration_ns: u64 = 3 * std.time.ns_per_s,
     streams: usize = 1,
+    arrival_rate: ?u32 = null,
     channels: usize = 1,
     server_reactors: usize = 1,
     pipeline: usize = 32,
@@ -112,6 +113,12 @@ const Measurements = struct {
     };
 
     completed: u64 = 0,
+    offered: u64 = 0,
+    rejected_missed: u64 = 0,
+    rejected_capacity: u64 = 0,
+    rejected_admission: u64 = 0,
+    timed_out: u64 = 0,
+    drain_expired: bool = false,
     exchange_errors: u64 = 0,
     stream_errors: u64 = 0,
     eligible_latency_count: u64 = 0,
@@ -158,6 +165,8 @@ const Measurements = struct {
         shard: *const Measurements,
     ) !void {
         self.completed += shard.completed;
+        self.rejected_admission += shard.rejected_admission;
+        self.timed_out += shard.timed_out;
         self.exchange_errors += shard.exchange_errors;
         self.stream_errors += shard.stream_errors;
         self.eligible_latency_count += shard.eligible_latency_count;
@@ -253,18 +262,22 @@ const RawUnarySlot = struct {
             .started_ns = started_ns,
             .measured = measured,
         };
-        self.channel.callUnaryAsync(
+        self.submit(onComplete) catch {
+            self.measurements.exchange_errors += 1;
+            self.done.store(true, .release);
+        };
+    }
+
+    fn submit(self: *RawUnarySlot, comptime callback: @TypeOf(&onComplete)) !void {
+        try self.channel.callUnaryAsync(
             raw_unary_path,
             self.payload,
             .{
                 .timeout_ns = rpc_timeout_ns,
                 .request_compression = self.compression,
             },
-            .{ .context = self, .on_complete = onComplete },
-        ) catch {
-            self.measurements.exchange_errors += 1;
-            self.done.store(true, .release);
-        };
+            .{ .context = self, .on_complete = callback },
+        );
     }
 
     fn onComplete(context: ?*anyopaque, result: grpc.AsyncCallResult) void {
@@ -277,6 +290,21 @@ const RawUnarySlot = struct {
             self.latency_capacity,
         );
         self.start();
+    }
+
+    fn onScheduledComplete(context: ?*anyopaque, result: grpc.AsyncCallResult) void {
+        const self: *RawUnarySlot = @ptrCast(@alignCast(context.?));
+        const finished = nowNs(self.timing.io);
+        const cutoff = self.timing.measure_end_ns.load(.acquire) +| drain_timeout_ns;
+        if (self.current.measured) {
+            if (finished >= cutoff or result.status.code == .deadline_exceeded) {
+                self.measurements.timed_out += 1;
+            } else {
+                self.measurements.recordExchange(true, result.status.isOk() and
+                    validatePayload(result.payload, self.payload.len, self.payload_hash), finished -| self.current.started_ns, self.latency_capacity);
+            }
+        }
+        self.done.store(true, .release);
     }
 };
 
@@ -523,6 +551,15 @@ const ResultJson = struct {
     payload_pattern: []const u8,
     payload_validation: []const u8 = "length-and-xxhash64",
     load_model: []const u8,
+    arrival_rate: ?u32 = null,
+    offered: ?u64 = null,
+    rejected: ?u64 = null,
+    rejected_missed: ?u64 = null,
+    rejected_capacity: ?u64 = null,
+    rejected_admission: ?u64 = null,
+    timed_out: ?u64 = null,
+    failed: ?u64 = null,
+    drain_expired: ?bool = null,
     operation_unit: []const u8,
     throughput_scope: []const u8,
     latency_scope: []const u8,
@@ -598,7 +635,8 @@ fn run(init: std.process.Init, config: Config) !void {
 
     const result = makeResult(config, &measurements);
     try writeResult(init, config, result);
-    if (result.completed == 0) return error.NoCompletedExchanges;
+    if (measurements.drain_expired) return error.UnaryDrainTimeout;
+    if (config.arrival_rate == null and result.completed == 0) return error.NoCompletedExchanges;
     if (result.errors != 0) return error.BenchmarkErrors;
 }
 
@@ -648,17 +686,30 @@ fn runRawUnary(
         );
     }
 
-    const warmup_start_ns = nowNs(timing.io);
-    timing.storePhase(.warmup);
-    for (slots) |*slot| slot.start();
-    try sleepUntil(timing.io, warmup_start_ns +| config.warmup_ns);
-    startMeasurement(timing, config.duration_ns);
-    try sleepUntil(timing.io, timing.measure_end_ns.load(.acquire));
-    timing.storePhase(.stop);
-    try waitForRawUnarySlots(timing.io, slots, channels);
-
     var result: Measurements = .{};
     errdefer result.deinit(init.gpa);
+    errdefer stopUnaryChannels(channels, timing);
+    const warmup_start_ns = nowNs(timing.io);
+    if (config.arrival_rate) |rate| {
+        const start = try std.math.add(u64, warmup_start_ns, config.warmup_ns);
+        const end = try std.math.add(u64, start, config.duration_ns);
+        timing.measure_end_ns.store(end, .release);
+        for (slots) |*slot| slot.done.store(true, .release);
+        var cursor: usize = 0;
+        try runArrivalWindow(timing.io, warmup_start_ns, start, rate, false, slots, &cursor, &result);
+        try runArrivalWindow(timing.io, start, end, rate, true, slots, &cursor, &result);
+        result.drain_expired = !try drainRawUnary(timing.io, slots, end +| drain_timeout_ns);
+        if (result.drain_expired) stopUnaryChannels(channels, timing);
+    } else {
+        timing.storePhase(.warmup);
+        for (slots) |*slot| slot.start();
+        try sleepUntil(timing.io, warmup_start_ns +| config.warmup_ns);
+        startMeasurement(timing, config.duration_ns);
+        try sleepUntil(timing.io, timing.measure_end_ns.load(.acquire));
+        timing.storePhase(.stop);
+        if (!try drainRawUnary(timing.io, slots, nowNs(timing.io) +| drain_timeout_ns))
+            return error.UnaryDrainTimeout;
+    }
     for (slots) |*slot| try result.mergeShard(init.gpa, &slot.measurements);
     return result;
 }
@@ -729,23 +780,83 @@ fn rawUnaryMeasurementEligibilityAt(timing: *const Timing, current_ns: u64) ?boo
     };
 }
 
-fn waitForRawUnarySlots(io: std.Io, slots: []const RawUnarySlot, channels: []grpc.Channel) !void {
-    const drain_deadline = nowNs(io) +| drain_timeout_ns;
+fn drainRawUnary(io: std.Io, slots: []const RawUnarySlot, drain_deadline: u64) !bool {
     while (!allRawUnarySlotsDone(slots)) {
         if (nowNs(io) >= drain_deadline) break;
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     }
-    if (allRawUnarySlotsDone(slots)) return;
+    return allRawUnarySlotsDone(slots);
+}
 
+fn stopUnaryChannels(channels: []grpc.Channel, timing: *Timing) void {
+    timing.storePhase(.stop);
     for (channels) |*channel| channel.shutdown();
     for (channels) |*channel| channel.wait();
-    std.debug.assert(allRawUnarySlotsDone(slots));
-    return error.UnaryDrainTimeout;
 }
 
 fn allRawUnarySlotsDone(slots: []const RawUnarySlot) bool {
     for (slots) |*slot| if (!slot.done.load(.acquire)) return false;
     return true;
+}
+
+// Number of scheduled instants strictly before elapsed_ns, including instant zero.
+fn arrivalsBefore(elapsed_ns: u64, rate: u32) u64 {
+    return @intCast(std.math.divCeil(u128, @as(u128, elapsed_ns) * rate, std.time.ns_per_s) catch unreachable);
+}
+
+fn arrivalTime(start: u64, index: u64, rate: u32) u64 {
+    return start + @as(u64, @intCast(@as(u128, index) * std.time.ns_per_s / rate));
+}
+
+fn availableSlot(slots: []RawUnarySlot, cursor: *usize) ?*RawUnarySlot {
+    for (0..slots.len) |_| {
+        const slot = &slots[cursor.*];
+        cursor.* = (cursor.* + 1) % slots.len;
+        if (slot.done.load(.acquire)) return slot;
+    }
+    return null;
+}
+
+fn runArrivalWindow(io: std.Io, start: u64, end: u64, rate: u32, measured: bool, slots: []RawUnarySlot, cursor: *usize, counts: *Measurements) !void {
+    const total = arrivalsBefore(end - start, rate);
+    if (measured) counts.offered = total;
+    var next: u64 = 0;
+    while (next < total) {
+        const scheduled = arrivalTime(start, next, rate);
+        const now = nowNs(io);
+        if (now < scheduled) {
+            try sleepUntil(io, scheduled);
+            continue;
+        }
+        if (now >= end) {
+            if (measured) counts.rejected_missed += total - next;
+            break;
+        }
+        const due = arrivalsBefore(now - start + 1, rate);
+        if (measured) counts.rejected_missed += due - next - 1;
+        next = due;
+        const slot = availableSlot(slots, cursor) orelse {
+            if (measured) counts.rejected_capacity += 1;
+            continue;
+        };
+        if (nowNs(io) >= end) {
+            if (measured) counts.rejected_missed += total - next + 1;
+            break;
+        }
+        slot.done.store(false, .monotonic);
+        slot.current = .{ .started_ns = arrivalTime(start, due - 1, rate), .measured = measured };
+        slot.submit(RawUnarySlot.onScheduledComplete) catch |err| {
+            if (measured) {
+                if (err == error.UnaryAdmissionRejected) {
+                    slot.measurements.rejected_admission += 1;
+                } else {
+                    slot.measurements.exchange_errors += 1;
+                }
+            }
+            slot.done.store(true, .release);
+        };
+    }
+    try sleepUntil(io, end);
 }
 
 fn runBidi(
@@ -937,7 +1048,7 @@ fn makeResult(config: Config, measurements: *Measurements) ResultJson {
     const duration: f64 = @floatFromInt(config.duration_ns);
     const completed: f64 = @floatFromInt(measurements.completed);
     const payload_bytes: f64 = @floatFromInt(config.payload_bytes);
-    return .{
+    var result: ResultJson = .{
         .host = config.host,
         .port = config.port,
         .scenario = config.scenario.jsonName(),
@@ -946,10 +1057,11 @@ fn makeResult(config: Config, measurements: *Measurements) ResultJson {
         .client_execution_model = clientExecutionModel(config),
         .compression = config.compression.name(),
         .payload_pattern = config.payload_pattern.jsonName(),
-        .load_model = "closed-loop-fixed-concurrency",
+        .load_model = if (config.arrival_rate != null) "open-loop-fixed-arrival-rate" else "closed-loop-fixed-concurrency",
+        .arrival_rate = config.arrival_rate,
         .operation_unit = if (config.scenario == .unary) "rpc" else "message-exchange",
-        .throughput_scope = "exchanges-started-in-measurement-window",
-        .latency_scope = "full-latency-for-exchanges-started-in-measurement-window",
+        .throughput_scope = if (config.arrival_rate != null) "rpcs-scheduled-in-measurement-window" else "exchanges-started-in-measurement-window",
+        .latency_scope = if (config.arrival_rate != null) "scheduled-arrival-to-successful-completion" else "full-latency-for-exchanges-started-in-measurement-window",
         .channel_count = config.channels,
         .server_reactor_count = config.server_reactors,
         .grpc_lite_version = grpc.version,
@@ -968,7 +1080,7 @@ fn makeResult(config: Config, measurements: *Measurements) ResultJson {
         .write_high_watermark_bytes = write_high_watermark_bytes,
         .write_low_watermark_bytes = write_low_watermark_bytes,
         .completed = measurements.completed,
-        .errors = measurements.exchange_errors + measurements.stream_errors,
+        .errors = measurements.exchange_errors + measurements.stream_errors + measurements.timed_out,
         .exchange_errors = measurements.exchange_errors,
         .stream_errors = measurements.stream_errors,
         .operations_per_second = completed * @as(f64, @floatFromInt(std.time.ns_per_s)) / duration,
@@ -993,6 +1105,18 @@ fn makeResult(config: Config, measurements: *Measurements) ResultJson {
             .mean_us = if (total_weight == 0) 0 else weighted_sum / total_weight / 1000.0,
         },
     };
+    if (config.arrival_rate != null) {
+        result.offered = measurements.offered;
+        result.rejected_missed = measurements.rejected_missed;
+        result.rejected_capacity = measurements.rejected_capacity;
+        result.rejected_admission = measurements.rejected_admission;
+        result.rejected = measurements.rejected_missed + measurements.rejected_capacity + measurements.rejected_admission;
+        result.timed_out = measurements.timed_out;
+        result.failed = measurements.exchange_errors;
+        result.drain_expired = measurements.drain_expired;
+        std.debug.assert(result.offered.? == result.completed + result.rejected.? + result.timed_out.? + result.failed.?);
+    }
+    return result;
 }
 
 fn clientExecutionModel(config: Config) []const u8 {
@@ -1043,7 +1167,7 @@ fn encodeResult(allocator: std.mem.Allocator, result: ResultJson, compact: bool)
     errdefer writer.deinit();
     try std.json.Stringify.value(
         result,
-        .{ .whitespace = if (compact) .minified else .indent_2 },
+        .{ .whitespace = if (compact) .minified else .indent_2, .emit_null_optional_fields = false },
         &writer.writer,
     );
     try writer.writer.writeByte('\n');
@@ -1083,6 +1207,10 @@ fn parseArgs(args: []const []const u8) !Config {
         } else if (try optionValue(args, &index, arg, "--streams")) |value| {
             try markSeen(&seen.streams);
             config.streams = try parsePositiveInt(usize, value);
+        } else if (try optionValue(args, &index, arg, "--arrival-rate")) |value| {
+            if (config.arrival_rate != null) return error.DuplicateOption;
+            config.arrival_rate = try parsePositiveInt(u32, value);
+            if (config.arrival_rate.? > std.time.ns_per_s) return error.ArrivalRateTooHigh;
         } else if (try optionValue(args, &index, arg, "--channels")) |value| {
             try markSeen(&seen.channels);
             config.channels = try parsePositiveInt(usize, value);
@@ -1111,6 +1239,8 @@ fn parseArgs(args: []const []const u8) !Config {
         }
     }
     if (config.channels > config.streams) return error.ChannelsExceedStreams;
+    if (config.arrival_rate != null and (config.scenario != .unary or config.transport != .raw))
+        return error.ArrivalRateRequiresRawUnary;
     if (config.scenario != .bidi_throughput) config.pipeline = 1;
     return config;
 }
@@ -1350,6 +1480,64 @@ test "payload validation checks length and hash including empty and corrupted me
     }
 }
 
+test "fixed arrivals require raw unary and a representable positive rate" {
+    try std.testing.expectEqual(@as(?u32, 7), (try parseArgs(&.{ "client", "--arrival-rate", "7" })).arrival_rate);
+    try std.testing.expectError(error.ZeroValue, parseArgs(&.{ "client", "--arrival-rate=0" }));
+    try std.testing.expectError(error.ArrivalRateTooHigh, parseArgs(&.{ "client", "--arrival-rate=1000000001" }));
+    try std.testing.expectError(error.ArrivalRateRequiresRawUnary, parseArgs(&.{ "client", "--arrival-rate=1", "--transport=typed" }));
+    try std.testing.expectError(error.ArrivalRateRequiresRawUnary, parseArgs(&.{ "client", "--arrival-rate=1", "--scenario=bidi-throughput" }));
+}
+
+test "fractional intervals retain phase and expired windows reject every arrival without sending" {
+    const second = std.time.ns_per_s;
+    for (0..4) |index| {
+        const instant = arrivalTime(0, index, 3);
+        try std.testing.expectEqual(index, arrivalsBefore(instant, 3));
+        try std.testing.expectEqual(index + 1, arrivalsBefore(instant + 1, 3));
+    }
+    try std.testing.expectEqual(second, arrivalTime(0, 3, 3));
+    var counts: Measurements = .{};
+    var cursor: usize = 0;
+    // Entire window is already past, including its exclusive end.
+    try runArrivalWindow(std.testing.io, 0, 5, second, true, &.{}, &cursor, &counts);
+    try std.testing.expectEqual(5, counts.offered);
+    try std.testing.expectEqual(5, counts.rejected_missed);
+    try std.testing.expectEqual(0, counts.rejected_capacity);
+}
+
+test "scheduled slot stays occupied until completion and accepts measured completions during drain" {
+    var timing: Timing = .{ .io = std.testing.io };
+    const now = nowNs(timing.io);
+    timing.measure_end_ns.store(now, .release);
+    var slots = [_]RawUnarySlot{.{
+        .channel = undefined, // No submission in this callback test.
+        .timing = &timing,
+        .payload = "",
+        .payload_hash = std.hash.XxHash64.hash(0, ""),
+        .compression = .identity,
+        .latency_capacity = 1,
+        .current = .{ .measured = true, .started_ns = now -| 100 },
+    }};
+    const slot = &slots[0];
+    defer slot.measurements.deinit(std.testing.allocator);
+    try slot.measurements.latency_samples.ensureTotalCapacityPrecise(std.testing.allocator, 1);
+    var cursor: usize = 0;
+    try std.testing.expect(availableSlot(&slots, &cursor) == null);
+    try std.testing.expect(!try drainRawUnary(std.testing.io, &slots, now));
+    var reply: grpc.AsyncCallResult = .{ .status = .ok, .payload = "", .response_compression = .identity, .initial_metadata = undefined, .trailing_metadata = undefined };
+    RawUnarySlot.onScheduledComplete(slot, reply);
+    try std.testing.expectEqual(slot, availableSlot(&slots, &cursor).?);
+    try std.testing.expect(try drainRawUnary(std.testing.io, &slots, now));
+    try std.testing.expectEqual(1, slot.measurements.completed);
+    try std.testing.expect(slot.measurements.observed_min_latency_ns >= 100);
+    reply.status.code = .deadline_exceeded;
+    RawUnarySlot.onScheduledComplete(slot, reply);
+    try std.testing.expectEqual(1, slot.measurements.timed_out);
+    slot.current.measured = false;
+    RawUnarySlot.onScheduledComplete(slot, reply);
+    try std.testing.expectEqual(1, slot.measurements.timed_out);
+}
+
 test "async unary slot accounting follows start eligibility through drain" {
     var measurements: Measurements = .{};
     defer measurements.deinit(std.testing.allocator);
@@ -1480,6 +1668,7 @@ test "result JSON has stable benchmark shape" {
     var parsed = try std.json.parseFromSlice(std.json.Value, std.testing.allocator, json, .{});
     defer parsed.deinit();
     const object = parsed.value.object;
+    try std.testing.expect(!object.contains("offered"));
     try std.testing.expect(object.contains("scenario"));
     try std.testing.expectEqualStrings(
         "event-driven",

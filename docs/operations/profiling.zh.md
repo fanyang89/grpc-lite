@@ -138,7 +138,11 @@ mise run bench-all
 
 - **载荷校验会消耗客户端 CPU：** 所有原生与类型化场景均按长度与 `XXH64` 摘要校验响应（JSON 记录为 `payload_validation: "length-and-xxhash64"`）：预热前计算一次期望摘要，并在每次响应时完整计算哈希。这一概率性校验可能限制客户端吞吐，对比数据时请保持相同的校验配置。（选用 `std.hash.XxHash64` 是为了绕开 Zig 0.17 在 `std.mem.eql` 与 `std.hash.XxHash3` 上观察到的向量加载代码生成退化。）
 - **统计口径按已完成交换与应用载荷计费：** 计数统计预热之后已完成的交换次数，而非发送队列入队数；字节数为应用载荷字节数，而非 HTTP/2 网络传输字节数。`unary` 计数单位为 RPC 次数，双向场景为持久流上的消息条数。类型化 Unary 压测包含 Protobuf 编解码与阻塞工作线程开销，不可直接视作纯传输层对比。
-- **压测采用固定并发模型：** 工具等待当前请求完成后再发起下一批，并在有界关闭阶段允许符合条件的请求完成收尾；百分位与均值可能使用确定性水塘采样（reservoir sampling）。跨次对比请保持负载、硬件、分配器与构建参数一致，测试多 Reactor 扩展时请至少配置与 `reactor_count` 相等数量的 `Channel`。
+- **默认采用固定并发模型：** 工具等待当前请求完成后再发起下一批，并在有界关闭阶段允许符合条件的请求完成收尾；百分位与均值可能使用确定性水塘采样（reservoir sampling）。跨次对比请保持负载、硬件、分配器与构建参数一致，测试多 Reactor 扩展时请至少配置与 `reactor_count` 相等数量的 `Channel`。
+
+使用 `mise run bench -- --arrival-rate=1000 --streams=32` 可按固定速率发起 raw unary RPC。所有 Channel 共享目标速率，`--streams` 限制在途请求总数。预热和测量使用相同速率，各窗口从起点开始调度，不含终点。调度线程醒晚时只尝试最近一次到达；错过调度（`rejected_missed`）、没有空闲槽位（`rejected_capacity`）或 Channel 拒绝准入（`rejected_admission`）均不排队、不补发。测量结束后停止发起请求，最多等待 5 秒，再关闭仍有在途请求的 Channel。
+
+按计划到达时间统计：`offered = completed + rejected + timed_out + failed`。延迟从计划到达算到成功完成，包含排空期间完成的请求。解读 P99 时应同时查看拒绝和超时数；`rejected_missed` 也可能来自发压端调度延迟。仅有拒绝时进程正常退出；RPC 失败、超时或排空超时时，客户端先输出 JSON，再以非零状态退出。
 
 ## 下一步
 
