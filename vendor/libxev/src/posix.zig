@@ -275,11 +275,14 @@ pub fn getsockoptError(sockfd: posix.fd_t) ConnectError!void {
 }
 
 pub fn dup(old_fd: posix.fd_t) !posix.fd_t {
-    const rc = system.dup(old_fd);
+    const rc = if (builtin.os.tag == .linux)
+        system.fcntl(old_fd, posix.F.DUPFD_CLOEXEC, @as(usize, 0))
+    else
+        system.dup(old_fd);
     return switch (posix.errno(rc)) {
         .SUCCESS => return @intCast(rc),
         .MFILE => error.ProcessFdQuotaExceeded,
-        .BADF => unreachable,
+        .BADF => error.InvalidFileDescriptor,
         else => |err| return posix.unexpectedErrno(err),
     };
 }
@@ -334,11 +337,14 @@ pub fn accept(
     flags: u32,
 ) AcceptError!posix.socket_t {
     while (true) {
-        const rc = system.accept(sock, addr, addr_size);
+        const rc = if (builtin.os.tag == .linux)
+            std.os.linux.accept4(sock, addr, addr_size, flags)
+        else
+            system.accept(sock, addr, addr_size);
         switch (posix.errno(rc)) {
             .SUCCESS => {
                 const fd: posix.socket_t = @intCast(rc);
-                if (flags & posix.SOCK.CLOEXEC != 0) try setCloexec(fd);
+                if (builtin.os.tag != .linux and flags & posix.SOCK.CLOEXEC != 0) try setCloexec(fd);
                 return fd;
             },
             .INTR => continue,

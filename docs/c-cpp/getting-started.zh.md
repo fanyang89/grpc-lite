@@ -8,7 +8,7 @@ description: 将 grpc-lite 接入 CMake 工程并构建运行首个类型化 C++
 本页介绍如何将 grpc-lite 接入 CMake 工程，使用 `.proto` 生成类型化 C++ 接口，并运行第一个服务端与客户端程序。
 
 > **与官方 gRPC 的关键区别：**
-> - C 与 C++ 接口目前**仅支持明文传输**（原生 Zig 的 TLS 支持不会自动开启），运行环境须为允许 Linux `io_uring` 的 x86_64 或 ARM64 系统。
+> - C 与 C++ 接口目前**仅支持明文传输**（原生 Zig 的 TLS 支持不会自动开启），支持 Linux x86_64 和 ARM64。此前发布的 C 包需要 `io_uring`；从当前源码构建的版本在 `io_uring` 不可用时自动使用 epoll。
 > - 无需安装 Zig：只需将发布 tag 源码包与对应架构的转译 C 发布包配对，即可直接用 CMake 和 Clang 构建。
 > - grpc-lite **不安装**替代性 `absl/*` 头文件；对于已有的官方 C++ 服务定义，必须使用 `protoc-gen-grpc_lite_cpp` 重新生成 `*.grpc.pb.*`。
 

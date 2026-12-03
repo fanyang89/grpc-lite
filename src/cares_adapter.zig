@@ -1,6 +1,7 @@
 const std = @import("std");
 const c = @import("cares_c.zig").api;
-const xev = @import("xev");
+const transport = @import("transport_loop.zig");
+const xev = transport.api;
 
 pub const ResolveResult = union(enum) {
     addresses: []std.Io.net.IpAddress,
@@ -44,7 +45,7 @@ pub const Adapter = struct {
     };
 
     pub fn init(self: *Adapter, allocator: std.mem.Allocator, loop: *xev.Loop) !void {
-        var timer = try xev.Timer.init();
+        var timer = try transport.initWatcher(xev.Timer);
         errdefer timer.deinit();
         self.* = .{
             .allocator = allocator,
@@ -173,15 +174,11 @@ pub const Adapter = struct {
         const adapter = watch.adapter;
         if (watch.want_read and !adapter.destroying and !watch.read_active and !watch.read_cancel_active) {
             watch.read_active = true;
-            watch.read_completion = .{
-                .op = .{ .poll = .{ .fd = watch.fd, .events = std.posix.POLL.IN } },
-                .userdata = watch,
-                .callback = onReadReady,
-            };
-            adapter.loop.add(&watch.read_completion);
+            transport.poll(adapter.loop, &watch.read_completion, watch.fd, std.posix.POLL.IN, Watch, watch, onReadReady);
         } else if (!watch.want_read and watch.read_active and !watch.read_cancel_active) {
             watch.read_cancel_active = true;
-            adapter.loop.cancel(
+            transport.cancel(
+                adapter.loop,
                 &watch.read_completion,
                 &watch.read_cancel_completion,
                 Watch,
@@ -191,15 +188,11 @@ pub const Adapter = struct {
         }
         if (watch.want_write and !adapter.destroying and !watch.write_active and !watch.write_cancel_active) {
             watch.write_active = true;
-            watch.write_completion = .{
-                .op = .{ .poll = .{ .fd = watch.fd, .events = std.posix.POLL.OUT } },
-                .userdata = watch,
-                .callback = onWriteReady,
-            };
-            adapter.loop.add(&watch.write_completion);
+            transport.poll(adapter.loop, &watch.write_completion, watch.fd, std.posix.POLL.OUT, Watch, watch, onWriteReady);
         } else if (!watch.want_write and watch.write_active and !watch.write_cancel_active) {
             watch.write_cancel_active = true;
-            adapter.loop.cancel(
+            transport.cancel(
+                adapter.loop,
                 &watch.write_completion,
                 &watch.write_cancel_completion,
                 Watch,
@@ -254,11 +247,11 @@ pub const Adapter = struct {
         updateWatch(watch);
     }
 
-    fn onReadReady(data: ?*anyopaque, _: *xev.Loop, _: *xev.Completion, result: xev.Result) xev.CallbackAction {
-        const watch: *Watch = @ptrCast(@alignCast(data.?));
+    fn onReadReady(data: ?*Watch, result: xev.PollError!void) xev.CallbackAction {
+        const watch = data.?;
         watch.read_active = false;
         watch.callback_active = true;
-        if (result.poll) |_| {
+        if (result) |_| {
             if (watch.want_read) watch.adapter.processFd(watch.fd, c.ARES_FD_EVENT_READ);
         } else |_| {}
         watch.callback_active = false;
@@ -266,11 +259,11 @@ pub const Adapter = struct {
         return .disarm;
     }
 
-    fn onWriteReady(data: ?*anyopaque, _: *xev.Loop, _: *xev.Completion, result: xev.Result) xev.CallbackAction {
-        const watch: *Watch = @ptrCast(@alignCast(data.?));
+    fn onWriteReady(data: ?*Watch, result: xev.PollError!void) xev.CallbackAction {
+        const watch = data.?;
         watch.write_active = false;
         watch.callback_active = true;
-        if (result.poll) |_| {
+        if (result) |_| {
             if (watch.want_write) watch.adapter.processFd(watch.fd, c.ARES_FD_EVENT_WRITE);
         } else |_| {}
         watch.callback_active = false;
@@ -389,7 +382,7 @@ test "resolves localhost without blocking the event loop" {
     var global = try runtime.init();
     defer global.deinit();
 
-    var loop = try xev.Loop.init(.{});
+    var loop = try transport.initLoop();
     var adapter: Adapter = undefined;
     try adapter.init(std.testing.allocator, &loop);
     defer {
@@ -442,7 +435,7 @@ test "DNS resolves AAAA-only and mixed A AAAA records and rejects empty answers"
         var dns = try @import("test_dns.zig").Server.init(scenario == 1, scenario != 2);
         defer dns.deinit();
         try dns.start();
-        var loop = try xev.Loop.init(.{});
+        var loop = try transport.initLoop();
         var adapter: Adapter = undefined;
         try adapter.init(std.testing.allocator, &loop);
         defer {
@@ -508,7 +501,7 @@ test "dual-family DNS cancellation and shutdown complete exactly once" {
         // Bound but deliberately not serviced: cancellation must drain pending I/O.
         var dns = try @import("test_dns.zig").Server.init(false, false);
         defer dns.deinit();
-        var loop = try xev.Loop.init(.{});
+        var loop = try transport.initLoop();
         var adapter: Adapter = undefined;
         try adapter.init(std.testing.allocator, &loop);
         defer {

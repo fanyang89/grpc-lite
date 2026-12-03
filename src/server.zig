@@ -1,7 +1,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("grpc_lite_options");
-const xev = @import("xev");
+const transport = @import("transport_loop.zig");
+const xev = transport.api;
 const c = @import("c.zig").api;
 const Compression = @import("compression.zig").Compression;
 const deadline = @import("deadline.zig");
@@ -1648,6 +1649,7 @@ const Connection = struct {
     streams: std.AutoHashMapUnmanaged(i32, *Stream) = .empty,
     highest_accepted_stream_id: i32 = 0,
     local_goaway_submitted: bool = false,
+    local_goaway_serialized: bool = false,
     pending_writes: usize = 0,
     queued_write_bytes: usize = 0,
     draining: bool = false,
@@ -1663,7 +1665,7 @@ const Connection = struct {
     read_cancel_completion: xev.Completion = .{},
     write_cancel_completion: xev.Completion = .{},
     close_completion: xev.Completion = .{},
-    write_queue: xev.WriteQueue = .{},
+    write_queue: transport.WriteQueue = .{},
     write_request_pool_head: ?*WriteRequest = null,
     write_request_pool_count: usize = 0,
     read_buffer: []u8 = &.{},
@@ -1809,7 +1811,8 @@ const Connection = struct {
 
     fn flushIdleGoAway(self: *Connection) !bool {
         try self.flush();
-        if (c.nghttp2_session_want_write(self.session) != 0) return false;
+        // nghttp2 can still report want_write for the frame mem_send2 just returned.
+        if (!self.local_goaway_serialized) return false;
         if (comptime build_options.tls) {
             if (self.tls_session) |tls_session| {
                 return self.tls_plaintext == null and
@@ -1856,11 +1859,12 @@ const Connection = struct {
         errdefer self.pending_writes -= 1;
         self.queued_write_bytes = try addQueuedWriteBytes(self.queued_write_bytes, bytes.len);
         self.server.operational_stats.socket.add(bytes.len);
-        self.tcp.queueWrite(
+        transport.queueWrite(
+            self.tcp,
             &self.server.loop,
             &self.write_queue,
             &write.request,
-            .{ .slice = bytes },
+            bytes,
             WriteRequest,
             write,
             onWrite,
@@ -1993,6 +1997,7 @@ const Connection = struct {
 
     pub fn submitGoAway(self: *Connection, last_stream_id: i32, error_code: u32) !void {
         self.local_goaway_submitted = true;
+        self.local_goaway_serialized = false;
         if (c.nghttp2_submit_goaway(
             self.session,
             c.NGHTTP2_FLAG_NONE,
@@ -2037,7 +2042,8 @@ const Connection = struct {
         }
         if (self.read_active) {
             self.read_cancel_submitted = true;
-            loop.cancel(
+            transport.cancel(
+                loop,
                 &self.read_completion,
                 &self.read_cancel_completion,
                 Connection,
@@ -2049,7 +2055,8 @@ const Connection = struct {
             if (request.completion.state() == .active) {
                 self.write_cancel_submitted = true;
                 self.write_cancel_target = &request.completion;
-                loop.cancel(
+                transport.cancel(
+                    loop,
                     &request.completion,
                     &self.write_cancel_completion,
                     Connection,
@@ -2299,7 +2306,7 @@ fn armIdleDeadline(connection: *Connection) !void {
 }
 
 const WriteRequest = struct {
-    request: xev.WriteRequest = undefined,
+    request: transport.WriteRequest = undefined,
     connection: *Connection,
     bytes: []u8,
     free_next: ?*WriteRequest = null,
@@ -2435,7 +2442,7 @@ fn runLoop(server: *Impl) void {
 }
 
 fn setupLoop(server: *Impl) StartupError!void {
-    server.loop = xev.Loop.init(.{}) catch return error.LoopInitializationFailed;
+    server.loop = transport.initLoop() catch return error.LoopInitializationFailed;
     server.loop_initialized = true;
     errdefer {
         server.loop.deinit();
@@ -2451,21 +2458,21 @@ fn setupLoop(server: *Impl) StartupError!void {
             server.shutdown_async.deinit();
             server.shutdown_async_initialized = false;
         }
-        if (server.listener_initialized) closeFd(server.listener.fd);
+        if (server.listener_initialized) closeFd(server.listener.fd());
     }
 
     const address = @import("ip_address.zig").parse(server.host, server.configured_port) catch return error.InvalidAddress;
     if (server.host.len > server.local_host.len) return error.InvalidAddress;
-    server.listener = xev.TCP.init(address) catch return error.ListenerInitializationFailed;
+    server.listener = transport.initTcp(address) catch return error.ListenerInitializationFailed;
     server.listener_initialized = true;
-    if (address == .ip6) socket_options.enableIpv6Only(server.listener.fd) catch return error.ListenerInitializationFailed;
-    if (server.reuse_port) socket_options.enableReusePort(server.listener.fd) catch return error.ListenerInitializationFailed;
+    if (address == .ip6) socket_options.enableIpv6Only(server.listener.fd()) catch return error.ListenerInitializationFailed;
+    if (server.reuse_port) socket_options.enableReusePort(server.listener.fd()) catch return error.ListenerInitializationFailed;
     server.listener.bind(address) catch return error.BindFailed;
     server.listener.listen(128) catch return error.ListenFailed;
 
     var local_address: std.posix.sockaddr.storage = undefined;
     var address_length: std.posix.socklen_t = @sizeOf(std.posix.sockaddr.storage);
-    if (std.posix.errno(std.posix.system.getsockname(server.listener.fd, @ptrCast(&local_address), &address_length)) != .SUCCESS) return error.AddressQueryFailed;
+    if (std.posix.errno(std.posix.system.getsockname(server.listener.fd(), @ptrCast(&local_address), &address_length)) != .SUCCESS) return error.AddressQueryFailed;
     @memcpy(server.local_host[0..server.host.len], server.host);
     server.local_host_len = server.host.len;
     server.local_port = std.mem.bigToNative(u16, switch (local_address.family) {
@@ -2477,15 +2484,15 @@ fn setupLoop(server: *Impl) StartupError!void {
         if (server.test_fail_startup) return error.AsyncInitializationFailed;
     }
 
-    server.shutdown_async = xev.Async.init() catch return error.AsyncInitializationFailed;
+    server.shutdown_async = transport.initWatcher(xev.Async) catch return error.AsyncInitializationFailed;
     server.shutdown_async_initialized = true;
     server.shutdown_async.wait(&server.loop, &server.shutdown_completion, Impl, server, onShutdown);
-    server.stream_async = xev.Async.init() catch return error.AsyncInitializationFailed;
+    server.stream_async = transport.initWatcher(xev.Async) catch return error.AsyncInitializationFailed;
     server.stream_async_initialized = true;
     server.stream_async.wait(&server.loop, &server.stream_async_completion, Impl, server, onStreamAsync);
-    server.drain_timer = xev.Timer.init() catch return error.TimerInitializationFailed;
+    server.drain_timer = transport.initWatcher(xev.Timer) catch return error.TimerInitializationFailed;
     server.drain_timer_initialized = true;
-    server.deadline_timer = xev.Timer.init() catch return error.TimerInitializationFailed;
+    server.deadline_timer = transport.initWatcher(xev.Timer) catch return error.TimerInitializationFailed;
     server.deadline_timer_initialized = true;
     server.listener_accept_active = true;
     server.listener.accept(&server.loop, &server.listener_accept_completion, Impl, server, onConnection);
@@ -2501,31 +2508,31 @@ fn onConnection(server: ?*Impl, loop: *xev.Loop, _: *xev.Completion, result: xev
     };
     const server_ptr = impl;
     if (!isAccepting(server_ptr)) {
-        closeFd(tcp.fd);
+        closeFd(tcp.fd());
         closeListener(server_ptr);
         return .disarm;
     }
     if (!server_ptr.coordinator.tryClaimConnection()) {
         ReactorOperationalStats.count(&server_ptr.operational_stats.rejected_connections);
-        closeFd(tcp.fd);
+        closeFd(tcp.fd());
         return rearmListener(server_ptr);
     }
-    socket_options.enableTcpNoDelay(tcp.fd) catch {
+    socket_options.enableTcpNoDelay(tcp.fd()) catch {
         server_ptr.coordinator.releaseConnection();
-        closeFd(tcp.fd);
+        closeFd(tcp.fd());
         return rearmListener(server_ptr);
     };
     if (comptime builtin.is_test) _ = server_ptr.accepted_connections.fetchAdd(1, .monotonic);
 
     const connection = server_ptr.localAllocator().create(Connection) catch {
         server_ptr.coordinator.releaseConnection();
-        closeFd(tcp.fd);
+        closeFd(tcp.fd());
         return rearmListener(server_ptr);
     };
     connection.* = .{ .server = server_ptr, .tcp = tcp };
     server_ptr.connections.append(server_ptr.localAllocator(), connection) catch {
         server_ptr.coordinator.releaseConnection();
-        closeFd(tcp.fd);
+        closeFd(tcp.fd());
         drainWriteRequestPool(connection);
         server_ptr.localAllocator().destroy(connection);
         return rearmListener(server_ptr);
@@ -3194,7 +3201,8 @@ fn closeListener(server: *Impl) void {
     if (server.listener_accept_active) {
         if (server.listener_accept_cancel_submitted) return;
         server.listener_accept_cancel_submitted = true;
-        server.loop.cancel(
+        transport.cancel(
+            &server.loop,
             &server.listener_accept_completion,
             &server.listener_accept_cancel_completion,
             Impl,
@@ -3925,8 +3933,9 @@ fn submitTrailers(session: *c.nghttp2_session, stream: *Stream) !void {
 
 fn onFrameSent(session: ?*c.nghttp2_session, sent_frame: ?*const c.nghttp2_frame, user_data: ?*anyopaque) callconv(.c) c_int {
     const native_frame = sent_frame.?.*;
-    if (native_frame.hd.type != c.NGHTTP2_HEADERS or native_frame.hd.flags & c.NGHTTP2_FLAG_END_STREAM == 0) return 0;
     const connection: *Connection = @ptrCast(@alignCast(user_data.?));
+    if (native_frame.hd.type == c.NGHTTP2_GOAWAY) connection.local_goaway_serialized = true;
+    if (native_frame.hd.type != c.NGHTTP2_HEADERS or native_frame.hd.flags & c.NGHTTP2_FLAG_END_STREAM == 0) return 0;
     const stream = connection.streams.get(native_frame.hd.stream_id) orelse return 0;
     if (!stream.reset_after_trailers or stream.reset_submitted) return 0;
     if (c.nghttp2_submit_rst_stream(session, c.NGHTTP2_FLAG_NONE, stream.id, c.NGHTTP2_CANCEL) != 0) {
@@ -5067,7 +5076,7 @@ const RetainedCommandFailureAction = enum {
 fn testRetainedCommandFailure(action: RetainedCommandFailureAction, fail_index: ?usize, prior_gzip_requested: bool) !void {
     var server = try Server.init(std.testing.allocator, .{});
     defer server.deinit();
-    server.impl.stream_async = try xev.Async.init();
+    server.impl.stream_async = try transport.initWatcher(xev.Async);
     defer server.impl.stream_async.deinit();
     var connection = Connection{ .server = server.impl };
     const target = try std.testing.allocator.create(Stream);
@@ -5123,13 +5132,13 @@ fn testRetainedCommandFailure(action: RetainedCommandFailureAction, fail_index: 
         try std.testing.expect(failing.has_induced_failure);
         try std.testing.expectEqual(failing.allocated_bytes, failing.freed_bytes);
     } else if (comptime builtin.os.tag == .linux) {
-        const valid_fd = server.impl.stream_async.fd;
-        defer server.impl.stream_async.fd = valid_fd;
+        const valid_fd = transport.asyncFd(&server.impl.stream_async).*;
+        defer transport.asyncFd(&server.impl.stream_async).* = valid_fd;
         // -1 cannot be reused by another thread; the real libxev write returns
         // NotOpenForWriting and enters enqueueStreamCommandLocked's catch.
-        server.impl.stream_async.fd = -1;
+        transport.asyncFd(&server.impl.stream_async).* = -1;
         const result = action.invoke(retained);
-        server.impl.stream_async.fd = valid_fd;
+        transport.asyncFd(&server.impl.stream_async).* = valid_fd;
         try std.testing.expectError(error.NotOpenForWriting, result);
     } else return error.SkipZigTest;
 
@@ -6428,7 +6437,7 @@ test "IPv6 listeners bind ephemeral ports across reactors and enforce IPv6-only"
                 var enabled: c_int = 0;
                 var length: std.posix.socklen_t = @sizeOf(c_int);
                 try std.testing.expectEqual(std.posix.E.SUCCESS, std.posix.errno(std.posix.system.getsockopt(
-                    reactor.listener.fd,
+                    reactor.listener.fd(),
                     std.posix.IPPROTO.IPV6,
                     std.posix.IPV6.V6ONLY,
                     @ptrCast(&enabled),

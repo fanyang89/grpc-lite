@@ -77,7 +77,7 @@ Follow these ownership and control rules on native server streams:
 - **`interrupt`:** Cancels an active stream from the client and verifies `CANCELLED` on the client and `peer_cancelled` on the server.
 - **`pre_handler_failure`:** Calls an unregistered method, verifies `UNIMPLEMENTED` without invoking a handler, and checks zeroed budget reservation after cleanup.
 
-Run commands (requires Linux `io_uring` and IPv4 loopback):
+Run commands (requires Linux and IPv4 loopback; add `-Dio_uring=false` to the Zig build options to force epoll):
 
 ```bash
 # Run the full bounded lifecycle suite (with timeout protection)

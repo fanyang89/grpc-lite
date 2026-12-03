@@ -202,6 +202,7 @@ fn TCPStream(comptime xev: type) type {
                 }).callback,
             };
 
+            if (xev.backend == .epoll) c.flags.dup = true;
             loop.add(c);
         }
 

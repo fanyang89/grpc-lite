@@ -77,7 +77,7 @@ try server.registerStream("/demo.StreamingEchoService/Chat", .{
 - **`interrupt`：** 演示在活跃流期间由客户端主动 `cancel()` 中断传输，验证客户端收到 `CANCELLED`、服务端收到 `peer_cancelled`。
 - **`pre_handler_failure`：** 演示调用未注册方法时直接返回 `UNIMPLEMENTED`，未启动服务端处理器且清理后配额占用归零。
 
-运行命令（需允许 Linux `io_uring` 与 IPv4 回环）：
+运行命令（需要 Linux 和 IPv4 回环；如需强制使用 epoll，在 Zig 构建选项中添加 `-Dio_uring=false`）：
 
 ```bash
 # 运行完整有界生命周期测试（带超时保护）

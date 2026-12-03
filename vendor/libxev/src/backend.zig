@@ -12,7 +12,7 @@ pub const Backend = enum {
     /// Returns a recommend default backend from inspecting the system.
     pub fn default() Backend {
         return switch (builtin.os.tag) {
-            .linux => if (builtin.abi.isAndroid())
+            .linux => if (builtin.abi.isAndroid() or !@import("xev_options").io_uring)
                 .epoll
             else
                 .io_uring,

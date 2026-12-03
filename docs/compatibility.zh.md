@@ -9,7 +9,7 @@ grpc-lite 聚焦可与官方实现互通的精选 gRPC 子集，而非覆盖上�
 
 ## 平台与网络栈
 
-grpc-lite 支持 **Linux x86_64 与 ARM64**。运行时要求宿主机内核及容器沙箱允许 Linux `io_uring` 系统调用（`io_uring_setup`、`io_uring_enter` 与 `io_uring_register`）。
+grpc-lite 支持 **Linux x86_64 与 ARM64**。传输层在首次使用时探测 `io_uring`。如果内核缺少所需操作，或沙箱禁止访问，同一二进制会自动使用 epoll。进程中的客户端和服务端共用该选择。省略该选项或指定 `-Dio_uring=auto` 即使用上述行为。`-Dio_uring=false` 跳过探测，固定使用 epoll；`-Dio_uring=true` 强制使用 io_uring，不回退。此前发布的 C 包仍遵循原有要求。
 
 - **DNS 与 IPv6：** 客户端使用 c-ares 在事件循环上异步解析 IPv4（`A`）与 IPv6（`AAAA`）候选地址，同时也接受 IPv4 字面量与带方括号的 IPv6 字面量（例如 `[::1]:50051`）。
 - **Happy Eyeballs：** DNS 解析返回后，客户端交替尝试两个地址族，每隔 250 ms 启动下一个 TCP 连接尝试（若前一尝试失败则立即启动下一个），并取消其余未完成尝试。只有最先建连成功的连接会进入 TLS 握手或发送 RPC。

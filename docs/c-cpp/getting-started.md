@@ -8,7 +8,7 @@ description: Integrate grpc-lite into a CMake project and run your first typed C
 This guide integrates grpc-lite into a CMake project, generates typed C++ service bindings from `.proto`, and runs your first loopback server and client.
 
 > **Key differences from official gRPC:**
-> - The C and C++ APIs currently support **cleartext transport only** (native Zig TLS support is not exposed here) on Linux x86_64 or ARM64 systems allowing `io_uring`.
+> - The C and C++ APIs currently support **cleartext transport only** (native Zig TLS support is not exposed here) on Linux x86_64 or ARM64 systems. Previously published bundles require `io_uring`; builds from the current source fall back to epoll automatically.
 > - No Zig installation required: pair a release tag source archive with the matching architecture's transpiled-C release bundle to build directly with CMake and Clang.
 > - grpc-lite **does not install** substitute `absl/*` headers; existing official C++ service definitions must be regenerated with `protoc-gen-grpc_lite_cpp`.
 

@@ -64,7 +64,13 @@ pub fn build(b: *std.Build) void {
         "Replace the process C allocator with tcmalloc (defaults to gperftools)",
     ) orelse enable_gperftools;
     // Register all options before lazy dependencies can suspend configuration.
+    // Preserve the boolean flag shorthand when parsing the three named modes.
+    if (b.user_input_options.getPtr("io_uring")) |option| {
+        if (option.* == .flag) option.* = .{ .scalar = "true" };
+    }
+    const io_uring = b.option(enum { auto, true, false }, "io_uring", "Linux transport: auto (default), true (require io_uring), false (force epoll)") orelse .auto;
     const libxev_dependency = b.dependency("libxev", .{
+        .io_uring = io_uring != .false,
         .target = target,
         .optimize = optimize,
     });
@@ -75,10 +81,15 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    const zio = if (enable_zio)
-        (b.lazyDependency("zio", .{ .target = target, .optimize = optimize }) orelse return).module("zio")
-    else
-        null;
+    const zio = if (enable_zio) zio: {
+        const zio_backend: ?enum { io_uring, epoll } = if (target.result.os.tag != .linux) null else switch (io_uring) {
+            .auto => null,
+            .true => .io_uring,
+            .false => .epoll,
+        };
+        const dep = b.lazyDependency("zio", .{ .target = target, .optimize = optimize, .backend = zio_backend });
+        break :zio (dep orelse return).module("zio");
+    } else null;
     if (zio) |module| applySanitizers(module, sanitizers);
     const protobuf_dependency = if (enable_protobuf)
         b.lazyDependency("protobuf", .{
@@ -108,6 +119,7 @@ pub fn build(b: *std.Build) void {
         @panic("tcmalloc is incompatible with ThreadSanitizer");
     }
     const grpc_lite_options = b.addOptions();
+    grpc_lite_options.addOption(@TypeOf(io_uring), "io_uring", io_uring);
     grpc_lite_options.addOption([]const u8, "version", manifest.version);
     grpc_lite_options.addOption(bool, "tls", enable_tls);
     grpc_lite_options.addOption(bool, "mbedtls", use_mbedtls);

@@ -4,7 +4,8 @@ const builtin = @import("builtin");
 const build_options = @import("grpc_lite_options");
 const c = @import("c.zig").api;
 const cares_adapter = @import("cares_adapter.zig");
-const xev = @import("xev");
+const transport = @import("transport_loop.zig");
+const xev = transport.api;
 const call = @import("call.zig");
 const Compression = @import("compression.zig").Compression;
 const deadline_wire = @import("deadline.zig");
@@ -532,9 +533,9 @@ pub const Channel = struct {
         const user_agent = try impl.allocator.dupe(u8, options.user_agent);
         errdefer impl.allocator.free(user_agent);
 
-        var async_handle = try xev.Async.init();
+        var async_handle = try transport.initWatcher(xev.Async);
         errdefer async_handle.deinit();
-        var deadline_timer = try xev.Timer.init();
+        var deadline_timer = try transport.initWatcher(xev.Timer);
         errdefer deadline_timer.deinit();
 
         impl.host = host;
@@ -898,7 +899,7 @@ const Impl = struct {
     connect_count: std.atomic.Value(usize) = .init(0),
     read_buffer: [16 * 1024]u8 = undefined,
     plaintext_buffer: [16 * 1024]u8 = undefined,
-    write_queue: xev.WriteQueue = .{},
+    write_queue: transport.WriteQueue = .{},
     writes: std.AutoHashMapUnmanaged(*WriteRequest, void) = .empty,
     write_request_pool_head: ?*WriteRequest = null,
     write_request_pool_count: usize = 0,
@@ -1808,7 +1809,7 @@ fn clearReconnectDeadline(impl: *Impl) void {
 }
 
 const WriteRequest = struct {
-    request: xev.WriteRequest = undefined,
+    request: transport.WriteRequest = undefined,
     impl: *Impl,
     bytes: []u8,
     generation: usize,
@@ -1916,7 +1917,7 @@ const CleartextWriteBatch = struct {
 };
 
 fn runLoop(impl: *Impl) void {
-    impl.loop = xev.Loop.init(.{}) catch {
+    impl.loop = transport.initLoop() catch {
         impl.logger.write(.err, "channel event loop initialization failed target={s}", .{impl.authority});
         impl.signalStartup(false);
         impl.markStopped();
@@ -2070,7 +2071,7 @@ fn initCandidateSocket(impl: *Impl, address: std.Io.net.IpAddress) !xev.TCP {
             return error.AddressFamilyNotSupported;
         }
     }
-    return xev.TCP.init(address);
+    return transport.initTcp(address);
 }
 
 fn onResolved(context: ?*anyopaque, result: cares_adapter.ResolveResult) void {
@@ -2157,7 +2158,7 @@ fn onConnect(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, res
         }
         return .disarm;
     };
-    socket_options.enableTcpNoDelay(impl.tcp.fd) catch {
+    socket_options.enableTcpNoDelay(impl.tcp.fd()) catch {
         handleTransportFailure(impl, "connection failed");
         return .disarm;
     };
@@ -2977,11 +2978,12 @@ fn queueOwnedSocketWrite(impl: *Impl, bytes: []u8) !void {
     }
     impl.queued_write_bytes = try addQueuedWriteBytes(impl.queued_write_bytes, bytes.len);
     impl.serialized_allocator.operational.setSocketBytes(impl.queued_write_bytes);
-    impl.tcp.queueWrite(
+    transport.queueWrite(
+        impl.tcp,
         &impl.loop,
         &impl.write_queue,
         &write.request,
-        .{ .slice = bytes },
+        bytes,
         WriteRequest,
         write,
         onWrite,
@@ -3759,7 +3761,8 @@ fn beginReconnect(impl: *Impl) void {
     clearTlsConnection(impl);
     if (impl.read_active and !impl.read_cancel_submitted) {
         impl.read_cancel_submitted = true;
-        impl.loop.cancel(
+        transport.cancel(
+            &impl.loop,
             &impl.read_completion,
             &impl.read_cancel_completion,
             Impl,
@@ -3820,7 +3823,8 @@ fn handleTransportFailure(impl: *Impl, reason: []const u8) void {
     clearTlsConnection(impl);
     if (impl.read_active and !impl.read_cancel_submitted) {
         impl.read_cancel_submitted = true;
-        impl.loop.cancel(
+        transport.cancel(
+            &impl.loop,
             &impl.read_completion,
             &impl.read_cancel_completion,
             Impl,
@@ -3834,7 +3838,8 @@ fn handleTransportFailure(impl: *Impl, reason: []const u8) void {
                 impl.discard_writes_after_cancel = true;
                 impl.write_cancel_submitted = true;
                 impl.write_cancel_target = &request.completion;
-                impl.loop.cancel(
+                transport.cancel(
+                    &impl.loop,
                     &request.completion,
                     &impl.write_cancel_completion,
                     Impl,
@@ -3929,7 +3934,8 @@ fn failConnectionCandidate(impl: *Impl, reason: []const u8) void {
     clearTlsConnection(impl);
     if (impl.read_active and !impl.read_cancel_submitted) {
         impl.read_cancel_submitted = true;
-        impl.loop.cancel(
+        transport.cancel(
+            &impl.loop,
             &impl.read_completion,
             &impl.read_cancel_completion,
             Impl,
@@ -4102,7 +4108,8 @@ fn beginStop(impl: *Impl, reason: []const u8) void {
 
     if (impl.connect_active and !impl.connect_cancel_submitted) {
         impl.connect_cancel_submitted = true;
-        impl.loop.cancel(
+        transport.cancel(
+            &impl.loop,
             &impl.connect_completion,
             &impl.connect_cancel_completion,
             Impl,
@@ -4112,7 +4119,8 @@ fn beginStop(impl: *Impl, reason: []const u8) void {
     }
     if (impl.read_active and !impl.read_cancel_submitted) {
         impl.read_cancel_submitted = true;
-        impl.loop.cancel(
+        transport.cancel(
+            &impl.loop,
             &impl.read_completion,
             &impl.read_cancel_completion,
             Impl,
@@ -4125,7 +4133,8 @@ fn beginStop(impl: *Impl, reason: []const u8) void {
             if (!impl.write_cancel_submitted) {
                 impl.write_cancel_submitted = true;
                 impl.write_cancel_target = &request.completion;
-                impl.loop.cancel(
+                transport.cancel(
+                    &impl.loop,
                     &request.completion,
                     &impl.write_cancel_completion,
                     Impl,
@@ -5750,7 +5759,7 @@ test "unary cancellation removes queued work and rejects source reuse" {
     var serialized_allocator: SerializedAllocator = undefined;
     var impl: Impl = undefined;
     initTestImpl(&impl, &serialized_allocator, host[0..1 :0]);
-    impl.async_handle = try xev.Async.init();
+    impl.async_handle = try transport.initWatcher(xev.Async);
     defer impl.async_handle.deinit();
     defer impl.deadline_heap.deinit(impl.allocator);
     var source = try call.Cancellation.init(std.testing.allocator);
@@ -5778,7 +5787,7 @@ test "draining unary cancellation survives a scan before pending transfer" {
     initTestImpl(&impl, &serialized_allocator, host[0..1 :0]);
     impl.state = .running;
     impl.connection_state = .draining;
-    impl.async_handle = try xev.Async.init();
+    impl.async_handle = try transport.initWatcher(xev.Async);
     defer impl.async_handle.deinit();
     defer impl.pending.deinit(impl.allocator);
     var source = try call.Cancellation.init(std.testing.allocator);
@@ -5969,7 +5978,7 @@ test "unary cancellation completes under write backpressure before stream retire
         var serialized_allocator: SerializedAllocator = undefined;
         var impl: Impl = undefined;
         initTestImpl(&impl, &serialized_allocator, host[0..1 :0]);
-        impl.async_handle = try xev.Async.init();
+        impl.async_handle = try transport.initWatcher(xev.Async);
         defer impl.async_handle.deinit();
         defer impl.operations.deinit(impl.allocator);
         defer impl.deadline_heap.deinit(impl.allocator);
@@ -6013,7 +6022,7 @@ test "unary cancellation reset failure preserves cancellation outcome" {
     var serialized_allocator: SerializedAllocator = undefined;
     var impl: Impl = undefined;
     initTestImpl(&impl, &serialized_allocator, host[0..1 :0]);
-    impl.async_handle = try xev.Async.init();
+    impl.async_handle = try transport.initWatcher(xev.Async);
     defer impl.async_handle.deinit();
     defer impl.operations.deinit(impl.allocator);
     defer impl.deadline_heap.deinit(impl.allocator);
@@ -7029,7 +7038,7 @@ test "streaming termination ordering with blocked send cancel deadline and GOAWA
         initTestImpl(&impl, &serialized_allocator, host[0..1 :0]);
         // Manually pump the existing nghttp2 fixture: no socket/loop or wall clock race.
         // GOAWAY may notify the async handle, but only this thread advances callbacks.
-        impl.async_handle = try xev.Async.init();
+        impl.async_handle = try transport.initWatcher(xev.Async);
         defer impl.async_handle.deinit();
         impl.connection_state = .active;
         impl.stream_wake_notify_pending = true;
@@ -7363,14 +7372,14 @@ test "response headers with grpc-status are trailers-only metadata" {
 
 test "channel connection refusal cleans up startup resources" {
     const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
-    const socket = try xev.TCP.init(address);
-    defer _ = std.posix.system.close(socket.fd);
+    const socket = try transport.initTcp(address);
+    defer _ = std.posix.system.close(socket.fd());
     try socket.bind(address);
 
     var local_address: std.posix.sockaddr.in = undefined;
     var address_length: std.posix.socklen_t = @sizeOf(std.posix.sockaddr.in);
     if (std.posix.errno(std.posix.system.getsockname(
-        socket.fd,
+        socket.fd(),
         @ptrCast(&local_address),
         &address_length,
     )) != .SUCCESS) return error.AddressQueryFailed;
@@ -8373,7 +8382,7 @@ test "channel shutdown cancels an active blocked write" {
 
     const send_buffer: c_int = 4096;
     try std.posix.setsockopt(
-        channel.impl.tcp.fd,
+        channel.impl.tcp.fd(),
         std.posix.SOL.SOCKET,
         std.posix.SO.SNDBUF,
         std.mem.asBytes(&send_buffer),
@@ -10747,7 +10756,7 @@ test "unary enqueue notify failure preserves pending work and restores admission
     var impl: Impl = undefined;
     initTestImpl(&impl, &owner, host[0..1 :0]);
     defer impl.pending.deinit(impl.allocator);
-    impl.async_handle = try xev.Async.init();
+    impl.async_handle = try transport.initWatcher(xev.Async);
     defer impl.async_handle.deinit();
     impl.state = .running;
     var channel: Channel = .{ .impl = &impl };
@@ -10788,7 +10797,7 @@ test "stream open notify failure restores wake registry and handle reservations"
     var impl: Impl = undefined;
     initTestImpl(&impl, &owner, host[0..1 :0]);
     defer impl.stream_states.deinit(impl.allocator);
-    impl.async_handle = try xev.Async.init();
+    impl.async_handle = try transport.initWatcher(xev.Async);
     defer impl.async_handle.deinit();
     impl.state = .running;
     impl.accepting_streams = true;
@@ -10855,9 +10864,9 @@ test "native request submission failure cleans accepted unary and stream ownersh
         defer impl.stream_states.deinit(impl.allocator);
         defer impl.streams.deinit(impl.allocator);
         defer impl.deadline_heap.deinit(impl.allocator);
-        impl.loop = try xev.Loop.init(.{});
+        impl.loop = try transport.initLoop();
         defer impl.loop.deinit();
-        impl.async_handle = try xev.Async.init();
+        impl.async_handle = try transport.initWatcher(xev.Async);
         defer impl.async_handle.deinit();
         impl.state = .running;
         impl.connection_state = .active;
@@ -10946,9 +10955,9 @@ test "cancellation reset failure stops once and deadline timer fallback drains o
         defer impl.stream_states.deinit(impl.allocator);
         defer impl.streams.deinit(impl.allocator);
         defer impl.deadline_heap.deinit(impl.allocator);
-        impl.loop = try xev.Loop.init(.{});
+        impl.loop = try transport.initLoop();
         defer impl.loop.deinit();
-        impl.async_handle = try xev.Async.init();
+        impl.async_handle = try transport.initWatcher(xev.Async);
         defer impl.async_handle.deinit();
         impl.state = .running;
         impl.connection_state = .active;
