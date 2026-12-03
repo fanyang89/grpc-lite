@@ -11,35 +11,7 @@ permissions:
   contents: read
 
 jobs:
-  protoc:
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux-x86_64
-          - runner: ubuntu-24.04-arm
-            platform: linux-aarch_64
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
-        id: protoc
-        with:
-          version: "36.2"
-          repo-token: ${{ github.token }}
-
-      - name: Archive the installed distribution with executable permissions
-        working-directory: ${{ steps.protoc.outputs.path }}
-        run: zip -qr "$RUNNER_TEMP/${{ matrix.platform }}.zip" .
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: protoc-${{ matrix.platform }}
-          path: ${{ runner.temp }}/${{ matrix.platform }}.zip
-          if-no-files-found: error
-          retention-days: 1
-
   prepare:
-    needs: protoc
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -64,11 +36,7 @@ jobs:
           restore-keys: |
             zig-sources-v2-${{ runner.os }}-
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: protoc-linux-*
-          path: ${{ runner.temp }}/protoc
-          merge-multiple: true
+      - uses: ./.github/actions/system-protoc
 
       - name: Prepare verified dependencies for Linux CI
         run: |
@@ -76,7 +44,7 @@ jobs:
             mv .zig-cache/dependencies .zig-cache/restored-sources
           fi
           python3 tests/prepare_dependencies_test.py
-          python3 tools/prepare_dependencies.py --ci-protoc-dir "$RUNNER_TEMP/protoc" --reuse-from .zig-cache/restored-sources
+          python3 tools/prepare_dependencies.py --system-protoc --reuse-from .zig-cache/restored-sources
 
       - uses: ./.github/actions/openssl
 
@@ -87,6 +55,7 @@ jobs:
           cp .zig-cache/dependencies/p/*.tar.gz .zig-cache/offline-global/p/
           sudo unshare --net -- runuser -u "$(id -un)" -- env \
             "PATH=$PATH" \
+            "GRPC_LITE_SYSTEM_PROTOC=$GRPC_LITE_SYSTEM_PROTOC" \
             "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" \
             "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
             "ZIG_GLOBAL_CACHE_DIR=$PWD/.zig-cache/offline-global" \

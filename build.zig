@@ -1,5 +1,4 @@
 const std = @import("std");
-const builtin = @import("builtin");
 const manifest = @import("build.zig.zon");
 
 pub const protobuf_codegen = @import("tools/protobuf_codegen.zig");
@@ -22,6 +21,11 @@ pub fn createProtocStep(
 }
 
 pub fn build(b: *std.Build) void {
+    // Accept -fsys=protoc even when typed support is disabled or a lazy fetch is pending.
+    b.graph.poisonCache(); // The configure cache does not track environment variables.
+    _ = b.systemIntegrationOption("protoc", .{
+        .default = std.mem.eql(u8, b.graph.environ_map.get("GRPC_LITE_SYSTEM_PROTOC") orelse "", "1"),
+    });
     const requested_target = b.standardTargetOptions(.{});
     const transpile_c = b.option(bool, "transpile-c", "Emit the grpc-lite implementation as C source") orelse false;
     const target = if (transpile_c) blk: {
@@ -677,10 +681,7 @@ fn addCppCodegenSupport(
     transpile_c: bool,
 ) ?CppCodegenSupport {
     // A missing lazy dependency schedules a fetch and another configuration pass.
-    const protoc_dependency = host_protobuf_dependency.builder.lazyDependency(
-        protocDependencyName(),
-        .{},
-    ) orelse return null;
+    const protoc = (protobuf_codegen.getProtocBin(host_protobuf_dependency.builder) catch @panic("OOM")) orelse return null;
     const host_protobuf = host_protobuf_dependency.module("protobuf");
     const plugin_schema_files = b.addWriteFiles();
     const plugin_schema_root = plugin_schema_files.add("root.zig",
@@ -732,11 +733,8 @@ fn addCppCodegenSupport(
     });
     test_step.dependOn(&b.addRunArtifact(grpc_lite_cpp_plugin_tests).step);
 
-    const generate_grpcpp = std.Build.Step.Run.create(b, "run protoc for C++ service glue");
-    generate_grpcpp.addFileArg(protoc_dependency.path(if (builtin.os.tag == .windows)
-        "bin/protoc.exe"
-    else
-        "bin/protoc"));
+    const generate_grpcpp = b.addRunFile(protoc);
+    generate_grpcpp.setName("run protoc for C++ service glue");
     generate_grpcpp.addPrefixedArtifactArg(
         "--plugin=protoc-gen-grpc_lite_cpp=",
         grpc_lite_cpp_plugin,
@@ -1129,23 +1127,6 @@ fn linkCApiTestLibrary(
     } else {
         module.linkLibrary(shared_library);
     }
-}
-
-fn protocDependencyName() []const u8 {
-    if (builtin.os.tag == .windows) return "protoc-win64";
-    const os = switch (builtin.os.tag) {
-        .linux => "linux",
-        .macos => "osx",
-        else => @panic("protoc is unavailable for this host OS"),
-    };
-    const arch = switch (builtin.cpu.arch) {
-        .x86_64 => "x86_64",
-        .x86 => "x86_32",
-        .aarch64, .aarch64_be => "aarch_64",
-        .s390x => "s390",
-        else => @panic("protoc is unavailable for this host architecture"),
-    };
-    return std.fmt.comptimePrint("protoc-{s}-{s}", .{ os, arch });
 }
 
 fn addNativeDependencies(

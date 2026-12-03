@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
 }
 ```
 
-- **Dependency toggle & toolchain:** As an external package dependency, `.protobuf` defaults to `false`; pass `.protobuf = true` to enable typed support. `createProtocStep` fetches `protoc` and the `zig-protobuf` plugin at build time and writes outputs under `.zig-cache` without pre-installed tools or committed generated files.
+- **Toolchain:** Set `.protobuf = true` to enable typed support in a consumer. By default, the build fetches pinned `protoc` 36.2. Use `zig build -fsys=protoc` to use `protoc` from `PATH` without downloading it. The host compiler must support the features used by your schemas. Both modes build the Zig plugin and write generated files under `.zig-cache`.
 - **Output grouped by `package`:** `package demo;` emits `demo.pb.zig`; schemas without a package declaration use the `.proto` file stem.
 - **`orelse return`:** Supports Zig's lazy dependency resolution while build-time tools are not yet fetched.
 - **Async typed module:** When pairing with [Task-based RPCs (`std.Io` / `zio`)](task-based.md), also import `grpc.module("grpc_lite_protobuf_async")`.

@@ -1,0 +1,13 @@
+name: Use system protoc
+description: Use the runner's protobuf compiler for grpc-lite builds
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if ! command -v protoc >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler
+        fi
+        protoc --version
+        echo "GRPC_LITE_SYSTEM_PROTOC=1" >> "$GITHUB_ENV"

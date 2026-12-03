@@ -94,11 +94,7 @@ class ClosureTest(unittest.TestCase):
                 return f'.{name} = .{{ .url = "{archive.as_uri()}", .hash = "{digest}", .lazy = true }},'
 
             leaf_hash, leaf_archive = package("leaf")
-            # Use the same files as the Zig package, repacked as setup-protoc output.
-            distributions = root / "protoc"
-            distributions.mkdir()
-            host_zip = distributions / "linux-x86_64.zip"
-            shutil.make_archive(str(host_zip.with_suffix("")), "zip", root / "leaf")
+            shutil.copyfile(leaf_archive, root / (leaf_hash + ".tar.gz"))
             protoc_project = root / "protoc-project"
             protoc_project.mkdir()
             release = (
@@ -107,25 +103,21 @@ class ClosureTest(unittest.TestCase):
             (protoc_project / "build.zig.zon").write_text(
                 ".{ .dependencies = .{"
                 f'.win = .{{ .url = "{release}/protoc-36.2-win64.zip", .hash = "absent", .lazy = true }},'
-                f'.linux = .{{ .url = "{release}/protoc-36.2-linux-x86_64.zip", .hash = "{leaf_hash}", .lazy = true }}'
-                "} }"
+                f'.linux = .{{ .url = "{release}/protoc-36.2-linux-x86_64.zip", .hash = "absent-linux", .lazy = true }},'
+                + entry("leaf", leaf_hash, leaf_archive)
+                + "} }"
             )
             with patch.object(
                 deps, "download", side_effect=AssertionError("unexpected network")
             ):
                 protoc_store = root / "protoc-store"
-                deps.prepare(protoc_project, protoc_store, ci_protoc_dir=distributions)
+                deps.prepare(
+                    protoc_project, protoc_store, system_protoc=True, reuse_from=root
+                )
                 self.assertEqual(
                     [p.name for p in (protoc_store / "p").iterdir()],
                     [leaf_hash + ".tar.gz"],
                 )
-                shutil.make_archive(
-                    str(host_zip.with_suffix("")), "zip", root / "leaf", "payload"
-                )
-                with self.assertRaisesRegex(ValueError, "hash mismatch"):
-                    deps.prepare(
-                        protoc_project, protoc_store, ci_protoc_dir=distributions
-                    )
             parent_hash, parent_archive = package(
                 "parent", entry("leaf", leaf_hash, leaf_archive)
             )

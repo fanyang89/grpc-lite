@@ -18,8 +18,8 @@ prefetch_url_package \
     'zio-0.19.0-xHbVVAbeLgAuWEhoWtYJBuh7fO9e6_EIUFT-SasjLG-a' \
     'zio.tar.gz'
 prefetch_url_package \
-    'https://github.com/Arwalk/zig-protobuf/archive/e9e18c7664b8c950e5fc679259c968dd66ccc48b.tar.gz' \
-    'protobuf-7.0.0-0e82aqFhNADVgEgPYPI7ddEg_dzhphBToYgkjQTrMKWv' \
+    'https://codeload.github.com/Arwalk/zig-protobuf/tar.gz/a36ed68d0d51af1eb4d47eb0f4028e6b441b940d' \
+    'protobuf-7.0.0-0e82al-1OwB-a14lthOvuxSCVQqumBPiIXN2vB2e1dQG' \
     'protobuf.tar.gz'
 prefetch_url_package \
     'https://codeload.github.com/grpc/grpc-proto/tar.gz/99135b19189588fcc787acb84cff27991787473d' \
@@ -28,13 +28,13 @@ prefetch_url_package \
 
 # Normally leave protoc uncached to exercise lazy dependency resolution. An
 # explicit local archive supports environments where Zig's HTTP fetch fails.
-if [[ -n "${GRPC_LITE_PROTOC_ARCHIVE:-}" || -n "${GRPC_LITE_DEPENDENCY_CACHE:-}" ]]; then
+if [[ ${GRPC_LITE_SYSTEM_PROTOC:-0} != 1 && ( -n "${GRPC_LITE_PROTOC_ARCHIVE:-}" || -n "${GRPC_LITE_DEPENDENCY_CACHE:-}" ) ]]; then
     case $(uname -m) in
         x86_64) protoc_arch=x86_64 ;;
         aarch64|arm64) protoc_arch=aarch_64 ;;
         *) printf 'unsupported protoc host architecture: %s\n' "$(uname -m)" >&2; exit 1 ;;
     esac
-    protoc_hash=$(python3 - "$global_cache/p/protobuf-7.0.0-0e82aqFhNADVgEgPYPI7ddEg_dzhphBToYgkjQTrMKWv/build.zig.zon" "$protoc_arch" <<'PY'
+    protoc_hash=$(python3 - "$global_cache/p/protobuf-7.0.0-0e82al-1OwB-a14lthOvuxSCVQqumBPiIXN2vB2e1dQG/build.zig.zon" "$protoc_arch" <<'PY'
 from pathlib import Path
 import re
 import sys

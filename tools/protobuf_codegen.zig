@@ -37,6 +37,9 @@ pub fn getProtocDependency(b: *std.Build) !?*std.Build.Dependency {
 }
 
 pub fn getProtocBin(b: *std.Build) !?std.Build.LazyPath {
+    if (b.systemIntegrationOption("protoc", .{ .default = false }))
+        return b.findProgramLazy(.{ .names = &.{"protoc"} });
+
     if (try getProtocDependency(b)) |dep| {
         if (builtin.os.tag == .windows)
             return dep.path("bin/protoc.exe");
