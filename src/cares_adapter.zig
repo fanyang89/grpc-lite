@@ -22,6 +22,7 @@ pub const Adapter = struct {
     timer_armed: bool = false,
     query_active: bool = false,
     destroying: bool = false,
+    stop_loop_after_watches: bool = false,
     integration_failed: bool = false,
     force_failure: bool = false,
     port: u16 = 0,
@@ -109,6 +110,12 @@ pub const Adapter = struct {
         while (iterator.next()) |watch| self.allocator.destroy(watch.*);
         self.watches.deinit(self.allocator);
         self.timer.deinit();
+    }
+
+    pub fn stopLoopAfterWatchesDrain(self: *Adapter) void {
+        std.debug.assert(self.destroying);
+        self.stop_loop_after_watches = true;
+        if (self.watches.count() == 0) self.loop.stop();
     }
 
     fn rescheduleTimeout(self: *Adapter) void {
@@ -212,6 +219,7 @@ pub const Adapter = struct {
         const removed = adapter.watches.fetchRemove(watch.fd) orelse return;
         std.debug.assert(removed.value == watch);
         adapter.allocator.destroy(watch);
+        if (adapter.stop_loop_after_watches and adapter.watches.count() == 0) adapter.loop.stop();
     }
 
     fn failIntegration(self: *Adapter) void {

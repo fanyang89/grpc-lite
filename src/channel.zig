@@ -3957,7 +3957,7 @@ fn submitCloseIfReady(impl: *Impl, loop: *xev.Loop) void {
             !impl.write_cancel_submitted and
             impl.writes.count() == 0)
         {
-            loop.stop();
+            stopChannelLoop(impl, loop);
         }
         return;
     }
@@ -3972,13 +3972,21 @@ fn submitCloseIfReady(impl: *Impl, loop: *xev.Loop) void {
     impl.tcp.close(loop, &impl.close_completion, Impl, impl, onTcpClosed);
 }
 
+fn stopChannelLoop(impl: *Impl, loop: *xev.Loop) void {
+    if (impl.resolver_initialized) {
+        impl.resolver.stopLoopAfterWatchesDrain();
+    } else {
+        loop.stop();
+    }
+}
+
 fn onTcpClosed(impl_: ?*Impl, loop: *xev.Loop, _: *xev.Completion, _: xev.TCP, _: xev.CloseError!void) xev.CallbackAction {
     const impl = impl_.?;
     impl.close_completed = true;
     impl.tcp_initialized = false;
     impl.connected = false;
     if (impl.stopping_on_loop) {
-        loop.stop();
+        stopChannelLoop(impl, loop);
         return .disarm;
     }
     if (impl.connection_state != .closing) return .disarm;
@@ -4639,6 +4647,47 @@ fn initTestImpl(impl: *Impl, serialized_allocator: *SerializedAllocator, host: [
         .logger = .{},
     };
     impl.allocator = serialized_allocator.allocator();
+}
+
+test "hostname channel shutdown drains pending DNS watches before stopping the loop" {
+    var runtime = try Runtime.init();
+    defer runtime.deinit();
+    // No DNS replies: shutdown runs after the socket is registered but before TCP starts.
+    var dns = try @import("test_dns.zig").Server.init(false, false);
+    defer dns.deinit();
+    var host = [_:0]u8{'x'};
+    var owner: SerializedAllocator = undefined;
+    var impl: Impl = undefined;
+    initTestImpl(&impl, &owner, &host);
+    impl.literal_address = null;
+    impl.loop = try transport.initLoop();
+    impl.async_handle = try transport.initWatcher(xev.Async);
+    defer impl.async_handle.deinit();
+    try impl.resolver.init(impl.allocator, &impl.loop);
+    impl.resolver_initialized = true;
+    defer {
+        impl.resolver.shutdown();
+        impl.loop.run(.until_done) catch {};
+        impl.loop.deinit();
+        impl.resolver.deinitAfterLoop();
+    }
+    const ares = @import("cares_c.zig").api;
+    var buf: [32]u8 = undefined;
+    const endpoint = try std.fmt.bufPrintSentinel(&buf, "127.0.0.1:{d}", .{dns.port}, 0);
+    try std.testing.expectEqual(ares.ARES_SUCCESS, ares.ares_set_servers_ports_csv(impl.resolver.channel, endpoint));
+    try impl.resolver.resolve("shutdown-fixture.test.", 50051, &impl, onResolved);
+    try impl.loop.run(.no_wait);
+    try std.testing.expect(impl.resolver.query_active and !impl.tcp_initialized);
+    var watches = impl.resolver.watches.valueIterator();
+    const watch = (watches.next() orelse return error.NoDnsWatch).*;
+    const dup_fd = if (xev.backend == .epoll) watch.read_completion.value.epoll.flags.dup_fd else null;
+    if (dup_fd) |fd| try std.testing.expect(fd >= 0);
+
+    beginStop(&impl, "shutdown");
+    try impl.loop.run(.until_done);
+    try std.testing.expect(impl.loop.stopped());
+    try std.testing.expectEqual(@as(usize, 0), impl.resolver.watches.count());
+    if (dup_fd) |fd| try std.testing.expectEqual(std.os.linux.E.BADF, std.os.linux.errno(std.os.linux.fcntl(fd, std.posix.F.GETFD, 0)));
 }
 
 test "channel rejects a zero response header list size" {
