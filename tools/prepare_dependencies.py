@@ -133,7 +133,7 @@ def lazy_protoc_platform(dep):
     return protoc[2] if dep.get("lazy") and protoc else None
 
 
-def prepare(root, store, *, ci_protoc_dir=None, reuse_from=None):
+def prepare(root, store, *, system_protoc=False, reuse_from=None):
     store.mkdir(parents=True, exist_ok=True)
     visited = set()
     with tempfile.TemporaryDirectory(prefix="verify-", dir=store) as temporary:
@@ -152,10 +152,7 @@ def prepare(root, store, *, ci_protoc_dir=None, reuse_from=None):
                 digest = dep["hash"]
                 if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]+", digest):
                     raise ValueError(f"invalid package hash: {digest}")
-                platform = (
-                    lazy_protoc_platform(dep) if ci_protoc_dir is not None else None
-                )
-                if platform and platform not in {"linux-x86_64", "linux-aarch_64"}:
+                if system_protoc and lazy_protoc_platform(dep):
                     continue
                 if digest in visited:
                     continue
@@ -164,9 +161,7 @@ def prepare(root, store, *, ci_protoc_dir=None, reuse_from=None):
                     digest + (".zip" if dep["url"].endswith(".zip") else ".tar.gz")
                 )
                 candidate = archive
-                if platform:
-                    candidate = ci_protoc_dir / (platform + ".zip")
-                elif not archive.exists():
+                if not archive.exists():
                     candidate = temporary / archive.name
                     if reuse_from is not None and (reuse_from / archive.name).is_file():
                         shutil.copyfile(reuse_from / archive.name, candidate)
@@ -191,7 +186,7 @@ def prepare(root, store, *, ci_protoc_dir=None, reuse_from=None):
                     raise ValueError(
                         f"package hash mismatch: expected {digest}, got {actual}"
                     )
-                if candidate != archive and not platform:
+                if candidate != archive:
                     candidate.replace(archive)
                 nested = source / "build.zig.zon"
                 if nested.exists():
@@ -220,14 +215,14 @@ if __name__ == "__main__":
         help="reuse and verify pinned source archives from a previous run",
     )
     parser.add_argument(
-        "--ci-protoc-dir",
-        type=Path,
-        help="use setup-protoc distributions for the two Linux CI hosts",
+        "--system-protoc",
+        action="store_true",
+        help="skip prebuilt protoc distributions",
     )
     args = parser.parse_args()
     prepare(
         args.root.resolve(),
         args.store.resolve(),
-        ci_protoc_dir=args.ci_protoc_dir,
+        system_protoc=args.system_protoc,
         reuse_from=args.reuse_from,
     )

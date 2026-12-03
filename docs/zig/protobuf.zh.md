@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
 }
 ```
 
-- 依赖开关与工具链：作为外部包依赖引入时默认 `.protobuf = false`，需显式传入 `.protobuf = true` 开启类型化支持；`createProtocStep` 会在构建期自动拉取 `protoc` 与 `zig-protobuf` 插件并输出到 `.zig-cache`，无需预先安装工具链或手动维护生成文件。
+- 工具链：作为外部依赖时，传入 `.protobuf = true` 启用类型化支持。默认下载固定版本 `protoc` 36.2。运行 `zig build -fsys=protoc` 可直接使用 `PATH` 中的 `protoc`，跳过编译器下载。系统版本须支持 `.proto` 文件使用的语法。两种模式都会构建 Zig 插件，并将生成文件写入 `.zig-cache`。
 - 按 `package` 输出：若 `.proto` 中声明了 `package demo;`，生成文件为 `demo.pb.zig`；若未声明包名，则按 `.proto` 文件主名输出。
 - `orelse return` 用于配合 Zig 的按需依赖解析（尚未拉取工具链前允许构建脚本提前返回）。
 - 除了上述基本类型化模块，如配合[异步 RPC（`std.Io` / `zio`）](task-based.zh.md)使用，再额外导入 `grpc.module("grpc_lite_protobuf_async")`。

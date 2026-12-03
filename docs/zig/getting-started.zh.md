@@ -16,7 +16,7 @@ description: 在 Zig 项目中集成 grpc-lite、配置依赖并运行第一个�
 
 - **Zig 0.17.0**（Linux x86_64 或 ARM64）。
 - `PATH` 中可用的 **CMake**、**Ninja** 与 POSIX shell。
-- 首次构建需联网拉取依赖（含 `zig-protobuf` 与 `protoc` 包）。
+- 首次构建需联网获取 `zig-protobuf` 等依赖。给 `zig build` 传入 `-fsys=protoc` 可使用已安装的 `protoc`，跳过固定版本编译器的下载。
 - 运行环境与容器沙箱允许 Linux `io_uring` 系统调用。
 
 ## 1. 添加 grpc-lite 依赖

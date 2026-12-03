@@ -137,6 +137,11 @@ jobs:
           sudo apt-get install --no-install-recommends \
             protobuf-compiler \
             libprotobuf-dev
+      - name: Generate Zig and C++ bindings with the installed protoc
+        run: |
+          packages=".zig-cache/system-protoc-packages"
+          zig build --pkg-dir "$packages" gen-proto gen-interop-proto gen-grpcpp
+          test -z "$(find "$packages" -path '*/bin/protoc' -print -quit)"
       - name: Test installed C++ headers and unary/streaming package consumers
         run: mise run test-consumer-cpp
 

@@ -21,15 +21,21 @@ validation lock for the whole invocation, for example `flock -x "$VALIDATION_LOC
 
 ### Dependency downloads
 
+To use an installed `protoc` instead of downloading the pinned compiler, skip
+the full-closure `mise run bootstrap` and run `zig build -fsys=protoc` directly.
+Pass the same flag to subsequent builds, for example `zig build test -fsys=protoc`.
+This selects the host tool for both Zig and C++ service code generation; other
+dependencies are still fetched as needed.
+
 CI, coverage, and soak workflows prepare dependencies before starting their test
 jobs. `mise run prepare-dependencies` walks the pinned manifest closure, including
 lazy packages and all protoc platforms, downloads archives with bounded retries
 for transient network failures, and verifies each package with `zig fetch` on its
 extracted contents. Hash mismatches and permanent HTTP errors fail immediately.
-The default command verifies all platforms. CI installs protoc with
-`arduino/setup-protoc` on x86_64 and ARM64 Linux. The preparation job imports
-both distributions with `--ci-protoc-dir`, checks their Zig package hashes,
-and supplies them to downstream builds without another protoc download.
+The default command verifies all platforms. CI passes `--system-protoc` to omit
+the prebuilt compiler distributions. Jobs use `protoc` from `PATH`, installing
+Ubuntu's `protobuf-compiler` only when missing. `GRPC_LITE_SYSTEM_PROTOC=1`
+selects it for nested Zig builds as well as the top-level build.
 Other packages still follow the full manifest closure.
 
 The preparation job checks a fresh build with zio, TLS, and gperftools in a network
