@@ -48,7 +48,7 @@ grpc-lite 当前处于 1.0 之前的预发布阶段（`0.x`）。本页列明 Zi
 ## 升级核对清单
 
 1. **记录基准版本：** 记录升级前后的提交或发布版本、Zig 版本、目标架构、特性开关、C/C++ 编译器及 Protobuf 编译器和运行时版本，并通读目标版本发布说明。
-2. **统一工具链：** 为对应源码目录运行 `mise install` 与 `mise run bootstrap`（`mise.toml` 与 `build.zig.zon` 当前要求 **Zig 0.17.0**），确保运行环境为允许 `io_uring` 的 Linux x86_64 或 ARM64。
+2. **统一工具链：** 为对应源码目录运行 `mise install` 与 `mise run bootstrap`（`mise.toml` 与 `build.zig.zon` 当前要求 **Zig 0.17.0**），运行环境为 Linux x86_64 或 ARM64。新版源码构建的程序在 `io_uring` 不可用时自动使用 epoll。
 3. **Zig 项目：** 通过 `zig fetch` 重新解析 `grpc_lite` 包 URL 与哈希并从公开导入重建（仅使用原始字节的项目保持 `.protobuf = false`），按需显式开启类型化、剖析或 TLS 模块。
 4. **C++17 项目：** 针对新安装前缀重新编译，使用匹配的官方 `protoc`（`--cpp_out`）生成 `*.pb.*`，并使用新版 `protoc-gen-grpc_lite_cpp`（`--grpc_lite_cpp_out`）重新生成 `*.grpc.pb.*`。切勿链接旧版官方 `grpcpp` 服务目标文件。
 5. **无 Zig CMake 构建：** 将**同版本**源码 tag 与架构匹配的转译 C 资产包配对，校验 `.sha256`，并在离线环境提前准备好带哈希的 `nghttp2` / `c-ares` 归档（仅明文）。

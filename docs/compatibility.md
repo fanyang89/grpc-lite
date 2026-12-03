@@ -9,7 +9,7 @@ grpc-lite targets a curated gRPC subset that interoperates with official peers r
 
 ## Platforms & networking
 
-grpc-lite supports **Linux x86_64 and ARM64**. Host kernels and container sandboxes must permit Linux `io_uring` syscalls (`io_uring_setup`, `io_uring_enter`, and `io_uring_register`).
+grpc-lite supports **Linux x86_64 and ARM64**. The transport probes `io_uring` on first use. If the kernel lacks the required operations or a sandbox blocks access, the same binary uses epoll. The selection is shared by all channels and servers in the process. Omit `-Dio_uring` or pass `-Dio_uring=auto` for this behavior. `-Dio_uring=false` always uses epoll without probing; `-Dio_uring=true` requires io_uring and does not fall back. Previously published C bundles retain their original requirements.
 
 - **DNS & IPv6:** Clients resolve IPv4 (`A`) and IPv6 (`AAAA`) candidates asynchronously on the event loop via **c-ares**, and also accept IPv4 literals and bracketed IPv6 literals (for example `[::1]:50051`).
 - **Happy Eyeballs:** Once DNS returns candidates, clients interleave address families and stagger TCP attempts by 250 ms (accelerating immediately if an attempt fails), canceling losing attempts. Only the winning connection proceeds to TLS or RPCs.

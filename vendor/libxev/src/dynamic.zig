@@ -32,6 +32,11 @@ const looppkg = @import("loop.zig");
 /// Additionally, a caller can manually set the backend to use, but this
 /// must be done before initializing any other types.
 pub fn Xev(comptime bes: []const AllBackend) type {
+    return ScopedXev(bes, void);
+}
+
+/// Independent backend selection for libraries embedded in the same process.
+pub fn ScopedXev(comptime bes: []const AllBackend, comptime Scope: type) type {
     if (bes.len == 0) @compileError("no backends provided");
 
     // Ensure that if we only have one candidate that we have no
@@ -40,6 +45,7 @@ pub fn Xev(comptime bes: []const AllBackend) type {
 
     return struct {
         const Dynamic = @This();
+        const scope = Scope;
 
         /// This is a flag that can be used to detect that you're using
         /// a dynamic API and not the static API via `hasDecl`.
@@ -461,7 +467,7 @@ fn Union(
 
     var field_names: [bes.len + 1][:0]const u8 = undefined;
     var field_types: [bes.len + 1]type = undefined;
-    var field_attrs: [bes.len + 1]std.builtin.Type.UnionField.Attributes = @splat(.{});
+    var field_attrs: [bes.len + 1]std.lang.Type.Union.FieldAttributes = @splat(.{});
     for (bes, 0..) |be, i| {
         var T: type = be.Api();
         for (field) |f| T = @field(T, f);

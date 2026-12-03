@@ -54,8 +54,7 @@ current native shared library. Provenance lives in
 `tests/consumer/abi/baseline/provenance.json`. It checks exported symbols, signatures,
 layouts, enum values and SONAME, then executes an old-header consumer with guarded
 option prefixes. Deliberate incompatible fixtures must fail; supported appended
-Channel options are a passing control. Native Linux x86_64/ARM64 execution requires
-io_uring permission and is not silently skipped.
+Channel options are a passing control. Native Linux x86_64/ARM64 execution uses io_uring or epoll and is not silently skipped.
 
 Baseline updates require explicit selection of a released version and review of
 provenance, declaration inventory, extension rules and the consumer. Never refresh

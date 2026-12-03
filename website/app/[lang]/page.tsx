@@ -69,7 +69,7 @@ const copyByLocale: Record<
       {
         title: 'High performance, predictable resources',
         description:
-          'Built on nghttp2 and multi-reactor Linux io_uring (libxev) with no hidden schedulers or unbounded queues. Explicit allocators, admission caps, and deterministic teardown keep overhead predictable.',
+          'Built on nghttp2 and multi-reactor Linux io_uring with epoll fallback (libxev) with no hidden schedulers or unbounded queues. Explicit allocators, admission caps, and deterministic teardown keep overhead predictable.',
       },
       {
         title: 'Ergonomic APIs for Zig, C & C++',
@@ -82,7 +82,7 @@ const copyByLocale: Record<
           'Native unary, client-, server-, and bidirectional streaming with two-way backpressure, explicit half-close, cancellation, and per-message gzip, verified against official grpc-go interop suites.',
       },
     ],
-    compatPrefix: 'Linux x86_64 & ARM64 (io_uring) · ',
+    compatPrefix: 'Linux x86_64 & ARM64 (io_uring / epoll) · ',
     compatLink: 'Compatibility & scope matrix →',
   },
   zh: {
@@ -131,7 +131,7 @@ const copyByLocale: Record<
       {
         title: '高性能，资源可控',
         description:
-          '基于 nghttp2 与 Linux io_uring（libxev）多 Reactor 架构，无隐式全局调度或无界队列。显式分配器、配额上限与确定性释放，让延迟与内存开销清晰可控。',
+          '基于 nghttp2 与 Linux io_uring（不可用时自动使用 epoll）的 libxev多 Reactor 架构，无隐式全局调度或无界队列。显式分配器、配额上限与确定性释放，让延迟与内存开销清晰可控。',
       },
       {
         title: '简单易用，按需接入',
@@ -144,7 +144,7 @@ const copyByLocale: Record<
           '原生支持 Unary、客户端流、服务端流与双向流，具备双向背压、显式半关闭、主动取消与逐消息 gzip 压缩，持续通过官方 grpc-go 互操作与 HTTP/2 帧套件验证。',
       },
     ],
-    compatPrefix: '支持 Linux x86_64 与 ARM64（需 io_uring）· ',
+    compatPrefix: '支持 Linux x86_64 与 ARM64（io_uring / epoll）· ',
     compatLink: '查看兼容性与能力边界 →',
   },
 };

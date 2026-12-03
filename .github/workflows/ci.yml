@@ -95,6 +95,18 @@ jobs:
       - name: Test
         run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
 
+      - name: Test automatic fallback without io_uring
+        if: matrix.optimize == 'Debug'
+        run: |
+          strace -f -qq -o "$RUNNER_TEMP/grpc-fallback.trace" -e trace=io_uring_setup,epoll_create1 \
+            -e inject=io_uring_setup:error=EPERM timeout 30 zig-out/bin/grpc-lite-streaming-lifecycle normal
+          grep -q 'INJECTED' "$RUNNER_TEMP/grpc-fallback.trace"
+          grep -q 'epoll_create1(' "$RUNNER_TEMP/grpc-fallback.trace"
+
+      - name: Test Linux epoll transport
+        if: matrix.optimize == 'Debug'
+        run: zig build test -Dio_uring=false --summary all --test-timeout 30s
+
       - name: Test task-friendly clients and servers with zio
         run: zig build test-async -Dzio=true -Doptimize=${{ matrix.optimize }} --summary all --test-timeout 30s
 

@@ -198,6 +198,48 @@ pub const Loop = struct {
         self.submissions.push(completion);
     }
 
+    /// Submits a completion cancelation request.
+    /// Results in error.NotFound if the completion couldn't be located because
+    /// it was already completed or an invalid Completion was provided.
+    pub fn cancel(
+        self: *Loop,
+        c: *Completion,
+        c_cancel: *Completion,
+        comptime Userdata: type,
+        userdata: ?*Userdata,
+        comptime cb: *const fn (
+            ud: ?*Userdata,
+            l: *Loop,
+            c: *Completion,
+            r: CancelError!void,
+        ) CallbackAction,
+    ) void {
+        c_cancel.* = .{
+            .op = .{
+                .cancel = .{
+                    .c = c,
+                },
+            },
+            .userdata = userdata,
+            .callback = (struct {
+                fn callback(
+                    ud: ?*anyopaque,
+                    l_inner: *Loop,
+                    c_inner: *Completion,
+                    r: Result,
+                ) CallbackAction {
+                    return @call(.always_inline, cb, .{
+                        @as(?*Userdata, if (Userdata == void) null else @ptrCast(@alignCast(ud))),
+                        l_inner,
+                        c_inner,
+                        if (r.cancel) |_| {} else |err| err,
+                    });
+                }
+            }).callback,
+        };
+        self.add(c_cancel);
+    }
+
     /// Delete a completion from the loop.
     pub fn delete(self: *Loop, completion: *Completion) void {
         switch (completion.flags.state) {
@@ -324,11 +366,10 @@ pub const Loop = struct {
             (next_ms % std.time.ms_per_s) * std.time.ns_per_ms,
         ) orelse return max;
 
+        const ns = self.cached_now.nsec + next_ns;
         return .{
-            .sec = std.math.add(isize, self.cached_now.sec, next_s) catch
-                return max,
-            .nsec = std.math.add(isize, self.cached_now.nsec, next_ns) catch
-                return max,
+            .sec = self.cached_now.sec +| next_s +| @divTrunc(ns, std.time.ns_per_s),
+            .nsec = @mod(ns, std.time.ns_per_s),
         };
     }
 
@@ -353,7 +394,7 @@ pub const Loop = struct {
 
             var ev: linux.epoll_event = .{
                 .events = linux.EPOLL.IN | linux.EPOLL.RDHUP,
-                .data = .{ .fd = self.eventfd.fd },
+                .data = .{ .ptr = 0 },
             };
             epoll_helper.epoll_ctl(
                 self.fd,
@@ -457,6 +498,9 @@ pub const Loop = struct {
                 }
             }
 
+            // A synchronous callback may have queued work on this loop.
+            if (!self.submissions.empty() or self.flags.stopped) return;
+
             // Determine our next timeout based on the timers
             const timeout: i32 = if (wait_rem == 0) 0 else timeout: {
                 // If we have a timer, we want to set the timeout to our next
@@ -466,9 +510,9 @@ pub const Loop = struct {
                 // Determine the time in milliseconds.
                 const ms_now = @as(u64, @intCast(self.cached_now.sec)) * std.time.ms_per_s +
                     @as(u64, @intCast(self.cached_now.nsec)) / std.time.ns_per_ms;
-                const ms_next = @as(u64, @intCast(t.next.sec)) * std.time.ms_per_s +
+                const ms_next = @as(u64, @intCast(t.next.sec)) *| std.time.ms_per_s +|
                     @as(u64, @intCast(t.next.nsec)) / std.time.ns_per_ms;
-                break :timeout @as(i32, @intCast(ms_next -| ms_now));
+                break :timeout std.math.lossyCast(i32, ms_next -| ms_now);
             };
 
             const n = epoll_helper.epoll_wait(self.fd, &events, timeout);
@@ -476,7 +520,7 @@ pub const Loop = struct {
             // Process all our events and invoke their completion handlers
             for (events[0..n]) |ev| {
                 // Handle wakeup eventfd
-                if (ev.data.fd == self.eventfd.fd) {
+                if (ev.data.ptr == 0) {
                     var buffer: u64 = undefined;
                     _ = xev_posix.read(self.eventfd.fd, std.mem.asBytes(&buffer)) catch {};
                     continue;
@@ -568,19 +612,10 @@ pub const Loop = struct {
             },
 
             .cancel => |v| res: {
-                if (completion.flags.threadpool) {
-                    break :res .{ .cancel = error.ThreadPoolUnsupported };
-                }
-
-                // We stop immediately. We only stop if we are in the
-                // "adding" state because cancellation or any other action
-                // means we're complete already.
-                if (completion.flags.state == .adding) {
-                    if (v.c.op == .cancel) @panic("cannot cancel a cancellation");
-                    self.stop_completion(v.c);
-                }
-
-                // We always run timers
+                const target = v.c;
+                if (target.flags.threadpool) break :res .{ .cancel = error.ThreadPoolUnsupported };
+                if (target.flags.state != .active) break :res .{ .cancel = error.NotFound };
+                self.cancel_active(target);
                 break :res .{ .cancel = {} };
             },
 
@@ -839,6 +874,10 @@ pub const Loop = struct {
         if (res_) |res| {
             completion.flags.state = .dead;
 
+            if (completion.flags.dup and completion.flags.dup_fd >= 0) {
+                xev_posix.close(completion.flags.dup_fd);
+                completion.flags.dup_fd = -1;
+            }
             switch (completion.callback(
                 completion.userdata,
                 self,
@@ -922,6 +961,34 @@ pub const Loop = struct {
         // Mark the completion as done
         completion.flags.state = .dead;
     }
+
+    fn cancel_active(self: *Loop, completion: *Completion) void {
+        self.active -= 1;
+        completion.flags.state = .dead;
+        const result: Result = if (completion.op == .timer) timer: {
+            const entry = &completion.op.timer;
+            self.timers.remove(entry);
+            if (entry.reset) |next| {
+                entry.next = next;
+                entry.reset = null;
+                self.start(completion);
+                return;
+            }
+            break :timer .{ .timer = .cancel };
+        } else io: {
+            const fd = if (completion.flags.dup) completion.flags.dup_fd else completion.fd().?;
+            epoll_helper.epoll_ctl(self.fd, linux.EPOLL.CTL_DEL, fd, null) catch unreachable;
+            if (completion.flags.dup) {
+                xev_posix.close(fd);
+                completion.flags.dup_fd = -1;
+            }
+            break :io switch (completion.op) {
+                inline .accept, .connect, .poll, .read, .pread, .write, .pwrite, .send, .recv, .sendmsg, .recvmsg => |_, tag| @unionInit(Result, @tagName(tag), error.Canceled),
+                else => unreachable,
+            };
+        };
+        if (completion.callback(completion.userdata, self, completion, result) == .rearm) self.add(completion);
+    }
 };
 
 pub const Completion = struct {
@@ -960,7 +1027,7 @@ pub const Completion = struct {
         /// a single fd for multiple ops. We don't want to track that esp
         /// since epoll isn't the primary Linux interface.
         dup: bool = false,
-        dup_fd: posix.fd_t = 0,
+        dup_fd: posix.fd_t = -1,
     } = .{},
 
     /// Intrusive queue field
@@ -1074,8 +1141,8 @@ pub const Completion = struct {
 
             .send => |*op| .{
                 .send = switch (op.buffer) {
-                    .slice => |v| xev_posix.send(op.fd, v, 0),
-                    .array => |*v| xev_posix.send(op.fd, v.array[0..v.len], 0),
+                    .slice => |v| xev_posix.send(op.fd, v, linux.MSG.NOSIGNAL),
+                    .array => |*v| xev_posix.send(op.fd, v.array[0..v.len], linux.MSG.NOSIGNAL),
                 },
             },
 
@@ -1125,7 +1192,7 @@ pub const Completion = struct {
     fn fd_maybe_dup(self: *Completion) error{DupFailed}!posix.fd_t {
         const old_fd = self.fd().?;
         if (!self.flags.dup) return old_fd;
-        if (self.flags.dup_fd > 0) return self.flags.dup_fd;
+        if (self.flags.dup_fd >= 0) return self.flags.dup_fd;
 
         self.flags.dup_fd = xev_posix.dup(old_fd) catch return error.DupFailed;
         return self.flags.dup_fd;
@@ -1212,7 +1279,7 @@ pub const Operation = union(OperationType) {
         socket: posix.socket_t,
         addr: posix.sockaddr = undefined,
         addr_size: posix.socklen_t = @sizeOf(posix.sockaddr),
-        flags: u32 = posix.SOCK.CLOEXEC,
+        flags: u32 = posix.SOCK.CLOEXEC | posix.SOCK.NONBLOCK,
     },
 
     connect: struct {
@@ -1377,6 +1444,7 @@ pub const CancelError = ThreadPoolError || error{
 pub const ShutdownHow = std.Io.net.ShutdownHow;
 
 pub const EpollCtlError = error{
+    Canceled,
     FileDescriptorAlreadyPresentInSet,
     OperationCausesCircularLoop,
     FileDescriptorNotRegistered,

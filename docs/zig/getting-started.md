@@ -17,7 +17,7 @@ This guide adds grpc-lite to a Zig project and runs an interactive loopback Echo
 - **Zig 0.17.0** on Linux x86_64 or ARM64.
 - **CMake**, **Ninja**, and a POSIX shell on `PATH`.
 - Network access on the first build to fetch dependencies, including `zig-protobuf`. Pass `-fsys=protoc` to `zig build` to use an installed `protoc` instead of fetching the pinned compiler.
-- Host/container permission to execute Linux `io_uring` syscalls.
+- The transport automatically falls back to epoll when `io_uring` is unavailable. To force epoll, set `.io_uring = false` in the `b.dependency("grpc_lite", ...)` options below.
 
 ## 1. Add the grpc-lite dependency
 

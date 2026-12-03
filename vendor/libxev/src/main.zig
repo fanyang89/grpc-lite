@@ -69,6 +69,7 @@ comptime {
 /// type such as Async, File, etc. so that they can use the correct
 /// backend that is coherent with the loop.
 pub const Dynamic = DynamicXev(Backend.candidates());
+pub const ScopedXev = @import("dynamic.zig").ScopedXev;
 pub const DynamicXev = @import("dynamic.zig").Xev;
 
 /// System-specific interfaces. Note that they are always pub for
