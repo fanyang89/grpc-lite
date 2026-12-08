@@ -369,7 +369,9 @@ test "fast clock handles initialization, fallback reasons, and validation drift"
     try std.testing.expectEqualStrings("unstable_platform", fallbackReason());
 
     // Exercise CounterRegression and ConversionOverflow fallbacks in now().
-    if (readCycles() != null) {
+    // Skip direct cpucycles probing under TSan because initialize() disables
+    // cpucycles under TSan (libcpucycles probes counters via signal handlers).
+    if (!options.sanitize_thread and readCycles() != null) {
         updateCalibration(std.math.maxInt(u64), 0, 1_000_000_000);
         next_validation_cycles.store(std.math.maxInt(u64), .release);
         backend.store(@backingInt(Backend.cycles), .release);
