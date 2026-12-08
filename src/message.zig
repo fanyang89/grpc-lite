@@ -86,3 +86,16 @@ test "grpc-message decoding preserves malformed escapes and decodes valid portio
         try std.testing.expectEqualStrings(case[1], decoded);
     }
 }
+
+test "grpc-message encode and decode handle allocation failures" {
+    const Checks = struct {
+        fn run(allocator: std.mem.Allocator) !void {
+            const encoded = try encode(allocator, "bad % value\n");
+            defer allocator.free(encoded);
+            const decoded = try decode(allocator, encoded);
+            defer allocator.free(decoded);
+            try std.testing.expectEqualStrings("bad % value\n", decoded);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Checks.run, .{});
+}

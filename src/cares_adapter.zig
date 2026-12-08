@@ -568,3 +568,233 @@ test "address conversion preserves resolver order IPv6 fields and allocation own
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Fixture.check, .{});
 }
+
+test "DNS falls back to TCP on truncated UDP responses and handles write cancellation" {
+    const runtime = @import("runtime.zig").Runtime;
+    var global = try runtime.init();
+    defer global.deinit();
+
+    const TcpFallbackServer = struct {
+        udp_fd: std.posix.fd_t,
+        tcp_fd: std.posix.fd_t,
+        port: u16,
+        stopped: std.atomic.Value(bool) = .init(false),
+        saw_tcp: std.atomic.Value(bool) = .init(false),
+        thread: ?std.Thread = null,
+
+        fn init() !@This() {
+            var attempt: usize = 0;
+            while (attempt < 16) : (attempt += 1) {
+                const tcp_fd = std.c.socket(std.posix.AF.INET, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0);
+                if (tcp_fd < 0) return error.SocketFailed;
+                errdefer _ = std.c.close(tcp_fd);
+
+                var addr: std.posix.sockaddr.in = .{ .port = 0, .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+                if (std.c.bind(tcp_fd, @ptrCast(&addr), @sizeOf(@TypeOf(addr))) != 0) return error.BindFailed;
+                if (std.c.listen(tcp_fd, 4) != 0) return error.ListenFailed;
+                var len: std.posix.socklen_t = @sizeOf(@TypeOf(addr));
+                if (std.c.getsockname(tcp_fd, @ptrCast(&addr), &len) != 0) return error.AddressQueryFailed;
+
+                const udp_fd = std.c.socket(std.posix.AF.INET, std.posix.SOCK.DGRAM | std.posix.SOCK.CLOEXEC, 0);
+                if (udp_fd < 0) return error.SocketFailed;
+                if (std.c.bind(udp_fd, @ptrCast(&addr), @sizeOf(@TypeOf(addr))) != 0) {
+                    _ = std.c.close(udp_fd);
+                    _ = std.c.close(tcp_fd);
+                    continue;
+                }
+                return .{
+                    .udp_fd = udp_fd,
+                    .tcp_fd = tcp_fd,
+                    .port = std.mem.bigToNative(u16, addr.port),
+                };
+            }
+            return error.BindFailed;
+        }
+
+        fn deinit(self: *@This()) void {
+            self.stopped.store(true, .release);
+            if (self.thread) |t| t.join();
+            _ = std.c.close(self.udp_fd);
+            _ = std.c.close(self.tcp_fd);
+        }
+
+        fn buildResponse(bytes: []u8, size: usize, truncated: bool) !usize {
+            if (size < 12) return error.InvalidQuery;
+            var end: usize = 12;
+            while (end < size and bytes[end] != 0) {
+                if (bytes[end] > 63) return error.InvalidQuery;
+                end += 1 + @as(usize, bytes[end]);
+            }
+            end += 5;
+            if (end > size) return error.InvalidQuery;
+            const qtype = std.mem.readInt(u16, bytes[end - 4 ..][0..2], .big);
+            if (truncated) {
+                bytes[2] = 0x83;
+                bytes[3] = 0x80;
+                @memcpy(bytes[4..12], &[_]u8{ 0, 1, 0, 0, 0, 0, 0, 0 });
+                return end;
+            }
+            const answer = (qtype == 1 or qtype == 28);
+            bytes[2] = 0x81;
+            bytes[3] = 0x80;
+            @memcpy(bytes[4..12], &[_]u8{ 0, 1, 0, @intFromBool(answer), 0, 0, 0, 0 });
+            if (answer) {
+                const payload: []const u8 = if (qtype == 1) &.{ 127, 0, 0, 1 } else &std.Io.net.Ip6Address.loopback(0).bytes;
+                @memcpy(bytes[end..][0..12], &[_]u8{ 0xc0, 0x0c, 0, @intCast(qtype), 0, 1, 0, 0, 0, 0, 0, @intCast(payload.len) });
+                end += 12;
+                @memcpy(bytes[end..][0..payload.len], payload);
+                end += payload.len;
+            }
+            return end;
+        }
+
+        fn run(self: *@This()) void {
+            while (!self.stopped.load(.acquire)) {
+                var pfds = [_]std.posix.pollfd{
+                    .{ .fd = self.udp_fd, .events = std.posix.POLL.IN, .revents = 0 },
+                    .{ .fd = self.tcp_fd, .events = std.posix.POLL.IN, .revents = 0 },
+                };
+                if (std.c.poll(@ptrCast(&pfds), pfds.len, 20) <= 0) continue;
+                if (pfds[0].revents & std.posix.POLL.IN != 0) {
+                    var bytes: [512]u8 = undefined;
+                    var peer: std.posix.sockaddr.storage = undefined;
+                    var length: std.posix.socklen_t = @sizeOf(@TypeOf(peer));
+                    const recvd = std.c.recvfrom(self.udp_fd, &bytes, bytes.len, 0, @ptrCast(&peer), &length);
+                    if (recvd >= 12) {
+                        if (buildResponse(&bytes, @intCast(recvd), true)) |n| {
+                            _ = std.c.sendto(self.udp_fd, &bytes, n, 0, @ptrCast(&peer), length);
+                        } else |_| {}
+                    }
+                }
+                if (pfds[1].revents & std.posix.POLL.IN != 0) {
+                    const client_fd = std.c.accept(self.tcp_fd, null, null);
+                    if (client_fd >= 0) {
+                        defer _ = std.c.close(client_fd);
+                        self.saw_tcp.store(true, .release);
+                        while (!self.stopped.load(.acquire)) {
+                            var tcp_pfd = [_]std.posix.pollfd{.{ .fd = client_fd, .events = std.posix.POLL.IN, .revents = 0 }};
+                            if (std.c.poll(@ptrCast(&tcp_pfd), 1, 20) <= 0) continue;
+                            var len_buf: [2]u8 = undefined;
+                            if (std.c.recv(client_fd, &len_buf, 2, 0) != 2) break;
+                            const msg_len = std.mem.readInt(u16, &len_buf, .big);
+                            if (msg_len > 512) break;
+                            var bytes: [512]u8 = undefined;
+                            var got: usize = 0;
+                            while (got < msg_len) {
+                                const n = std.c.recv(client_fd, bytes[got..msg_len].ptr, msg_len - got, 0);
+                                if (n <= 0) break;
+                                got += @intCast(n);
+                            }
+                            if (got != msg_len) break;
+                            if (buildResponse(&bytes, got, false)) |resp_len| {
+                                var frame: [514]u8 = undefined;
+                                std.mem.writeInt(u16, frame[0..2], @intCast(resp_len), .big);
+                                @memcpy(frame[2..][0..resp_len], bytes[0..resp_len]);
+                                _ = std.c.send(client_fd, &frame, 2 + resp_len, 0);
+                            } else |_| break;
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    var dns = try TcpFallbackServer.init();
+    defer dns.deinit();
+    dns.thread = try std.Thread.spawn(.{}, TcpFallbackServer.run, .{&dns});
+
+    var loop = try transport.initLoop();
+    var adapter: Adapter = undefined;
+    try adapter.init(std.testing.allocator, &loop);
+    defer {
+        adapter.shutdown();
+        loop.run(.until_done) catch {};
+        loop.deinit();
+        adapter.deinitAfterLoop();
+    }
+    var endpoint_buf: [32]u8 = undefined;
+    const endpoint = try std.fmt.bufPrintSentinel(&endpoint_buf, "127.0.0.1:{d}", .{dns.port}, 0);
+    try std.testing.expectEqual(c.ARES_SUCCESS, c.ares_set_servers_ports_csv(adapter.channel, endpoint));
+
+    const Outcome = struct {
+        result: ?ResolveResult = null,
+        fn complete(context: ?*anyopaque, result: ResolveResult) void {
+            const self: *@This() = @ptrCast(@alignCast(context.?));
+            self.result = result;
+        }
+    };
+    var outcome: Outcome = .{};
+    try adapter.resolve("tcp-fallback.test.", 50051, &outcome, Outcome.complete);
+    try loop.run(.until_done);
+
+    try std.testing.expect(dns.saw_tcp.load(.acquire));
+    const result = outcome.result orelse return error.MissingCallback;
+    try std.testing.expect(result == .addresses);
+    defer std.testing.allocator.free(result.addresses);
+    try std.testing.expect(result.addresses.len > 0);
+
+    // Also deterministically exercise write watch cancellation before poll fires.
+    var pair: [2]std.posix.fd_t = undefined;
+    try std.testing.expectEqual(@as(c_int, 0), std.c.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC, 0, &pair));
+    defer {
+        _ = std.c.close(pair[0]);
+        _ = std.c.close(pair[1]);
+    }
+    Adapter.onSocketState(&adapter, pair[0], 0, 1);
+    Adapter.onSocketState(&adapter, pair[0], 0, 0);
+    try loop.run(.until_done);
+    try std.testing.expectEqual(@as(usize, 0), adapter.watches.count());
+}
+
+test "adapter recovers cleanly from watch and result allocation failures" {
+    const runtime = @import("runtime.zig").Runtime;
+    var global = try runtime.init();
+    defer global.deinit();
+
+    var dns = try @import("test_dns.zig").Server.init(true, false);
+    defer dns.deinit();
+    try dns.start();
+
+    const Outcome = struct {
+        result: ?ResolveResult = null,
+        fn complete(context: ?*anyopaque, result: ResolveResult) void {
+            const self: *@This() = @ptrCast(@alignCast(context.?));
+            self.result = result;
+        }
+    };
+
+    var saw_success = false;
+    for (0..8) |fail_index| {
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{
+            .fail_index = fail_index,
+        });
+        var loop = try transport.initLoop();
+        var adapter: Adapter = undefined;
+        try adapter.init(failing.allocator(), &loop);
+        defer {
+            adapter.shutdown();
+            loop.run(.until_done) catch {};
+            loop.deinit();
+            adapter.deinitAfterLoop();
+        }
+        var endpoint_buf: [32]u8 = undefined;
+        const endpoint = try std.fmt.bufPrintSentinel(&endpoint_buf, "127.0.0.1:{d}", .{dns.port}, 0);
+        try std.testing.expectEqual(c.ARES_SUCCESS, c.ares_set_servers_ports_csv(adapter.channel, endpoint));
+
+        var outcome: Outcome = .{};
+        try adapter.resolve("oom-fixture.test.", 50051, &outcome, Outcome.complete);
+        try loop.run(.until_done);
+
+        const result = outcome.result orelse return error.MissingCallback;
+        switch (result) {
+            .addresses => |addresses| {
+                failing.allocator().free(addresses);
+                saw_success = true;
+                break;
+            },
+            .failed => {},
+            .cancelled => return error.UnexpectedCancelled,
+        }
+    }
+    try std.testing.expect(saw_success);
+}

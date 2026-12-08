@@ -322,3 +322,87 @@ test "host platform accepts its kernel monotonic counter" {
         try std.testing.expect(platformSourceIsStable("arm64-vct"));
     }
 }
+
+test "fast clock handles initialization, fallback reasons, and validation drift" {
+    const saved_backend = backend.load(.acquire);
+    const saved_reason = fallback_reason.load(.acquire);
+    const saved_next_validation = next_validation_cycles.load(.acquire);
+    const saved_seq = calibration_sequence.load(.acquire);
+    const saved_base_cycles = base_cycles.load(.acquire);
+    const saved_base_ns = base_monotonic_ns.load(.acquire);
+    const saved_freq = cycles_per_second.load(.acquire);
+    const saved_val_cycles = validation_base_cycles;
+    const saved_val_ns = validation_base_monotonic_ns;
+    const saved_impl = selected_implementation;
+    defer {
+        backend.store(saved_backend, .release);
+        fallback_reason.store(saved_reason, .release);
+        next_validation_cycles.store(saved_next_validation, .release);
+        calibration_sequence.store(saved_seq, .release);
+        base_cycles.store(saved_base_cycles, .release);
+        base_monotonic_ns.store(saved_base_ns, .release);
+        cycles_per_second.store(saved_freq, .release);
+        validation_base_cycles = saved_val_cycles;
+        validation_base_monotonic_ns = saved_val_ns;
+        selected_implementation = saved_impl;
+    }
+
+    // Exercise uninitialized -> initialized transition via now().
+    backend.store(@backingInt(Backend.uninitialized), .release);
+    fallback_reason.store(@backingInt(FallbackReason.none), .release);
+    _ = now(std.testing.io);
+
+    // Exercise monotonic fast-path.
+    fallBack(.runtime_drift);
+    _ = now(std.testing.io);
+
+    // Exercise initializing spin-wait until another thread falls back.
+    backend.store(@backingInt(Backend.initializing), .release);
+    const waiter = try std.Thread.spawn(.{}, struct {
+        fn run() void {
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+            fallBack(.unstable_platform);
+        }
+    }.run, .{});
+    ensureInitialized(std.testing.io);
+    waiter.join();
+    try std.testing.expectEqualStrings("unstable_platform", fallbackReason());
+
+    // Exercise CounterRegression and ConversionOverflow fallbacks in now().
+    if (readCycles() != null) {
+        updateCalibration(std.math.maxInt(u64), 0, 1_000_000_000);
+        next_validation_cycles.store(std.math.maxInt(u64), .release);
+        backend.store(@backingInt(Backend.cycles), .release);
+        _ = now(std.testing.io);
+        try std.testing.expectEqualStrings("counter_regression", fallbackReason());
+
+        updateCalibration(0, 0, 0);
+        next_validation_cycles.store(std.math.maxInt(u64), .release);
+        backend.store(@backingInt(Backend.cycles), .release);
+        _ = now(std.testing.io);
+        try std.testing.expectEqualStrings("conversion_overflow", fallbackReason());
+
+        // Exercise runtime_drift in validatedNow().
+        updateCalibration(0, 0, std.math.maxInt(u64));
+        next_validation_cycles.store(std.math.maxInt(u64), .release);
+        backend.store(@backingInt(Backend.cycles), .release);
+        _ = validatedNow(std.testing.io);
+        try std.testing.expectEqualStrings("runtime_drift", fallbackReason());
+
+        // Exercise validateIfDue runtime_drift and invalid_frequency.
+        const current_cycles = readCycles().?;
+        backend.store(@backingInt(Backend.cycles), .release);
+        next_validation_cycles.store(0, .release);
+        validateIfDue(std.testing.io, current_cycles, 0);
+        try std.testing.expectEqualStrings("runtime_drift", fallbackReason());
+
+        backend.store(@backingInt(Backend.cycles), .release);
+        next_validation_cycles.store(0, .release);
+        validation_base_cycles = current_cycles +| 1;
+        validation_base_monotonic_ns = monotonicNow(std.testing.io);
+        validateIfDue(std.testing.io, current_cycles, monotonicNow(std.testing.io));
+        try std.testing.expectEqualStrings("invalid_frequency", fallbackReason());
+    }
+
+    _ = platformSourceIsStable("arm64-vct");
+}

@@ -633,3 +633,41 @@ test "gzip decoding rejects reserved header flags" {
     defer std.testing.allocator.free(decoded);
     try std.testing.expectEqualStrings("payload", decoded);
 }
+
+test "decoder compacts buffer when half consumed with remaining bytes" {
+    const first = try encode(std.testing.allocator, "first-frame");
+    defer std.testing.allocator.free(first);
+    const second = try encode(std.testing.allocator, "second");
+    defer std.testing.allocator.free(second);
+
+    var decoder = Decoder.init(std.testing.allocator, 1024);
+    defer decoder.deinit();
+
+    // Feed the full first frame and a partial second frame so offset >= len / 2 after take().
+    try decoder.feedBounded(first, 1024);
+    try decoder.feedBounded(second[0..4], 1024);
+
+    const taken_first = (try decoder.nextMessage()).?;
+    defer std.testing.allocator.free(taken_first.payload);
+    try std.testing.expectEqualStrings("first-frame", taken_first.payload);
+    try std.testing.expect(decoder.offset >= decoder.buffer.items.len / 2);
+
+    try decoder.feedBounded(second[4..], 1024);
+    const taken_second = (try decoder.nextMessage()).?;
+    defer std.testing.allocator.free(taken_second.payload);
+    try std.testing.expectEqualStrings("second", taken_second.payload);
+}
+
+test "gzip decoding propagates allocation failure" {
+    const encoded = try encodeWithCompression(std.testing.allocator, "payload for oom check", .gzip);
+    defer std.testing.allocator.free(encoded);
+
+    const Checks = struct {
+        fn run(allocator: std.mem.Allocator, wire: []const u8) !void {
+            const decoded = try decodeUnaryWithCompression(allocator, wire, 1024, .gzip);
+            defer allocator.free(decoded);
+            try std.testing.expectEqualStrings("payload for oom check", decoded);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Checks.run, .{encoded});
+}

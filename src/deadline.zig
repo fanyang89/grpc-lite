@@ -30,21 +30,21 @@ pub const Deadline = struct {
 };
 
 pub fn formatTimeout(buffer: []u8, timeout_ns: u64) []const u8 {
-    const units = [_]struct { divisor: u64, suffix: u8 }{
+    const sub_hour_units = [_]struct { divisor: u64, suffix: u8 }{
         .{ .divisor = 1, .suffix = 'n' },
         .{ .divisor = std.time.ns_per_us, .suffix = 'u' },
         .{ .divisor = std.time.ns_per_ms, .suffix = 'm' },
         .{ .divisor = std.time.ns_per_s, .suffix = 'S' },
         .{ .divisor = 60 * std.time.ns_per_s, .suffix = 'M' },
-        .{ .divisor = 60 * 60 * std.time.ns_per_s, .suffix = 'H' },
     };
-    for (units) |unit| {
+    for (sub_hour_units) |unit| {
         const value = @max(@as(u64, 1), std.math.divCeil(u64, timeout_ns, unit.divisor) catch 1);
-        if (value <= 99_999_999 or unit.suffix == 'H') {
-            return std.fmt.bufPrint(buffer, "{d}{c}", .{ @min(value, 99_999_999), unit.suffix }) catch unreachable;
+        if (value <= 99_999_999) {
+            return std.fmt.bufPrint(buffer, "{d}{c}", .{ value, unit.suffix }) catch unreachable;
         }
     }
-    unreachable;
+    const hours = @max(@as(u64, 1), std.math.divCeil(u64, timeout_ns, 60 * 60 * std.time.ns_per_s) catch 1);
+    return std.fmt.bufPrint(buffer, "{d}H", .{@min(hours, 99_999_999)}) catch unreachable;
 }
 
 pub fn parseTimeout(value: []const u8) error{InvalidTimeout}!u64 {
