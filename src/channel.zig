@@ -11760,6 +11760,7 @@ test "operational recovery counts post-activation TLS receive failure once" {
     var impl: Impl = undefined;
     initTestImpl(&impl, &owner, host[0..1 :0]);
     impl.reconnect_options = .{ .allow_initial_offline = true };
+    impl.reconnect_backoff_ns = std.time.ns_per_s;
 
     // No usable transport yet: an initial handshake/candidate failure is excluded.
     impl.connection_state = .handshaking;
@@ -11791,4 +11792,529 @@ test "operational recovery counts post-activation TLS receive failure once" {
     handleTransportFailure(&impl, "duplicate candidate failure");
     try std.testing.expectEqual(@as(u64, 2), owner.operational.snapshot().reconnect_transport_failure);
     try std.testing.expectEqual(@as(u64, 0), owner.operational.snapshot().active_connections);
+}
+
+test "unary and streaming nghttp2 peer validation covers malformed responses and RST codes" {
+    const PeerData = struct {
+        bytes: []const u8,
+        offset: usize = 0,
+        submit_trailer: bool = false,
+
+        fn read(
+            session: ?*c.nghttp2_session,
+            stream_id: i32,
+            buf: [*c]u8,
+            len: usize,
+            data_flags: ?*u32,
+            source: ?*c.nghttp2_data_source,
+            _: ?*anyopaque,
+        ) callconv(.c) c.nghttp2_ssize {
+            const self: *@This() = @ptrCast(@alignCast(source.?.*.ptr.?));
+            const n = @min(len, self.bytes.len - self.offset);
+            if (n != 0) @memcpy(buf[0..n], self.bytes[self.offset..][0..n]);
+            self.offset += n;
+            if (self.offset == self.bytes.len) {
+                if (self.submit_trailer) {
+                    data_flags.?.* |= c.NGHTTP2_DATA_FLAG_EOF | c.NGHTTP2_DATA_FLAG_NO_END_STREAM;
+                    const tr = [_]c.nghttp2_nv{nativeHeader("grpc-status", "0")};
+                    _ = c.nghttp2_submit_trailer(session, stream_id, &tr, tr.len);
+                } else {
+                    data_flags.?.* |= c.NGHTTP2_DATA_FLAG_EOF;
+                }
+            }
+            return @intCast(n);
+        }
+    };
+    const StreamCapture = struct {
+        terminals: usize = 0,
+        code: status.Code = .unknown,
+
+        fn onMessage(_: ?*anyopaque, _: stream.ClientStream, _: []const u8, _: Compression) stream.ReceiveAction {
+            return .continue_receiving;
+        }
+        fn onTerminal(context: ?*anyopaque, _: stream.ClientStream, result: status.Status, _: *const metadata.Metadata) void {
+            const self: *@This() = @ptrCast(@alignCast(context.?));
+            self.terminals += 1;
+            self.code = result.code;
+        }
+    };
+
+    var host = [_:0]u8{'x'};
+    var serialized_allocator: SerializedAllocator = undefined;
+    var impl: Impl = undefined;
+    initTestImpl(&impl, &serialized_allocator, host[0..1 :0]);
+    impl.async_handle = try transport.initWatcher(xev.Async);
+    defer impl.async_handle.deinit();
+    impl.connection_state = .active;
+    impl.stream_wake_notify_pending = true;
+    defer impl.operations.deinit(impl.allocator);
+    defer impl.streams.deinit(impl.allocator);
+    defer impl.stream_states.deinit(impl.allocator);
+    defer impl.deadline_heap.deinit(impl.allocator);
+    try initializeSession(&impl);
+    defer c.nghttp2_session_del(impl.session);
+
+    var callbacks: ?*c.nghttp2_session_callbacks = null;
+    try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_session_callbacks_new(&callbacks));
+    defer c.nghttp2_session_callbacks_del(callbacks);
+    var peer_options: ?*c.nghttp2_option = null;
+    try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_option_new(&peer_options));
+    defer c.nghttp2_option_del(peer_options);
+    c.nghttp2_option_set_no_http_messaging(peer_options, 1);
+    var peer: ?*c.nghttp2_session = null;
+    try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_session_server_new2(&peer, callbacks, null, peer_options));
+    defer c.nghttp2_session_del(peer);
+    try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_settings(peer, c.NGHTTP2_FLAG_NONE, null, 0));
+    try transferClientPrefaceWithUnboundedPeerSetting(impl.session, peer);
+
+    // 1. Unary RST_STREAM error mapping and response validation failures.
+    {
+        for ([_]struct { rst: u32, code: status.Code }{
+            .{ .rst = c.NGHTTP2_CANCEL, .code = .cancelled },
+            .{ .rst = c.NGHTTP2_ENHANCE_YOUR_CALM, .code = .resource_exhausted },
+            .{ .rst = c.NGHTTP2_INTERNAL_ERROR, .code = .unavailable },
+        }) |case| {
+            const op = try Operation.init(&impl, "/test.M/U", "", .{});
+            defer op.deinit();
+            try submitOperation(&impl, op);
+            _ = try transferNghttp2Sessions(impl.session, peer);
+            try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_rst_stream(peer, c.NGHTTP2_FLAG_NONE, op.stream_id, case.rst));
+            _ = try transferNghttp2Sessions(peer, impl.session);
+            try std.testing.expect(op.done);
+            try std.testing.expectEqual(case.code, op.response_code);
+        }
+
+        // Stream closed cleanly without response headers -> missing response headers.
+        {
+            const op = try Operation.init(&impl, "/test.M/U", "", .{});
+            defer op.deinit();
+            try submitOperation(&impl, op);
+            _ = try transferNghttp2Sessions(impl.session, peer);
+            _ = onStreamClose(impl.session, op.stream_id, c.NGHTTP2_NO_ERROR, &impl);
+            try std.testing.expect(op.done);
+            try std.testing.expectEqual(status.Code.unknown, op.response_code);
+        }
+
+        // Stream closed cleanly after empty response headers -> missing HTTP status.
+        {
+            const op = try Operation.init(&impl, "/test.M/U", "", .{});
+            defer op.deinit();
+            try submitOperation(&impl, op);
+            _ = try transferNghttp2Sessions(impl.session, peer);
+            var hdr_frame: c.nghttp2_frame = std.mem.zeroes(c.nghttp2_frame);
+            hdr_frame.hd.type = c.NGHTTP2_HEADERS;
+            hdr_frame.hd.stream_id = op.stream_id;
+            hdr_frame.headers.cat = c.NGHTTP2_HCAT_RESPONSE;
+            _ = onBeginHeaders(impl.session, &hdr_frame, &impl);
+            _ = onStreamClose(impl.session, op.stream_id, c.NGHTTP2_NO_ERROR, &impl);
+            try std.testing.expect(op.done);
+            try std.testing.expectEqual(status.Code.unknown, op.response_code);
+        }
+
+        const UnaryCase = struct {
+            headers: []const c.nghttp2_nv,
+            end_stream: u8 = c.NGHTTP2_FLAG_END_STREAM,
+            data: ?[]const u8 = null,
+            max_resp: usize = call.default_max_message_size,
+            code: status.Code,
+        };
+        const big_data = @as([1200]u8, @splat('r'));
+        const unary_cases = [_]UnaryCase{
+            .{ .headers = &.{nativeHeader(":status", "400")}, .code = .internal },
+            .{ .headers = &.{nativeHeader(":status", "401")}, .code = .unauthenticated },
+            .{ .headers = &.{nativeHeader(":status", "403")}, .code = .permission_denied },
+            .{ .headers = &.{nativeHeader(":status", "404")}, .code = .unimplemented },
+            .{ .headers = &.{nativeHeader(":status", "429")}, .code = .unavailable },
+            .{ .headers = &.{nativeHeader(":status", "502")}, .code = .unavailable },
+            .{ .headers = &.{nativeHeader(":status", "500")}, .code = .unknown },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "text/plain") }, .code = .unknown },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .code = .unknown },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-encoding", "br"), nativeHeader("grpc-status", "0") }, .code = .unimplemented },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("x-bad-bin", "!!!"), nativeHeader("grpc-status", "0") }, .code = .internal },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-status", "0") }, .end_stream = c.NGHTTP2_FLAG_NONE, .code = .internal },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .end_stream = c.NGHTTP2_FLAG_NONE, .data = &big_data, .max_resp = 32, .code = .resource_exhausted },
+        };
+        for (unary_cases) |case| {
+            const op = try Operation.init(&impl, "/test.M/U", "", .{ .max_response_size = case.max_resp });
+            defer op.deinit();
+            try submitOperation(&impl, op);
+            _ = try transferNghttp2Sessions(impl.session, peer);
+            try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_headers(peer, case.end_stream, op.stream_id, null, case.headers.ptr, case.headers.len, null));
+            if (case.data) |bytes| {
+                var pd = PeerData{ .bytes = bytes, .submit_trailer = true };
+                var prov = c.nghttp2_data_provider2{ .source = .{ .ptr = &pd }, .read_callback = PeerData.read };
+                try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_data2(peer, c.NGHTTP2_FLAG_NONE, op.stream_id, &prov));
+            }
+            _ = try transferNghttp2Sessions(peer, impl.session);
+            _ = try transferNghttp2Sessions(impl.session, peer);
+            try std.testing.expect(op.done);
+            try std.testing.expectEqual(case.code, op.response_code);
+        }
+    }
+
+    // 2. ClientStream response validation, onDataChunk errors, and ResponseHeadersTooLarge.
+    {
+        const gzip_big = try frame.encodeWithCompression(std.testing.allocator, &@as([64]u8, @splat('g')), .gzip);
+        defer std.testing.allocator.free(gzip_big);
+        const bad_gzip_frame = "\x01\x00\x00\x00\x08not-gzip";
+        const over_inbound = @as([200]u8, @splat('q'));
+
+        const StreamCase = struct {
+            headers: ?[]const c.nghttp2_nv,
+            empty_headers: bool = false,
+            end_stream: u8 = c.NGHTTP2_FLAG_END_STREAM,
+            data: ?[]const u8 = null,
+            max_hdr: u32 = 64 * 1024,
+            code: status.Code,
+        };
+        const large_hdr = @as([512]u8, @splat('x'));
+        const stream_cases = [_]StreamCase{
+            .{ .headers = null, .code = .unknown },
+            .{ .headers = null, .empty_headers = true, .code = .unknown },
+            .{ .headers = &.{nativeHeader(":status", "503")}, .code = .unavailable },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "text/plain") }, .code = .unknown },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .code = .unknown },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-encoding", "br"), nativeHeader("grpc-status", "0") }, .code = .unimplemented },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("x-bad-bin", "!!!"), nativeHeader("grpc-status", "0") }, .code = .internal },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-status", "0") }, .end_stream = c.NGHTTP2_FLAG_NONE, .code = .internal },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("x-big", &large_hdr), nativeHeader("grpc-status", "0") }, .max_hdr = 300, .code = .resource_exhausted },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .end_stream = c.NGHTTP2_FLAG_NONE, .data = &over_inbound, .code = .resource_exhausted },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-encoding", "gzip") }, .end_stream = c.NGHTTP2_FLAG_NONE, .data = gzip_big, .code = .resource_exhausted },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-encoding", "gzip") }, .end_stream = c.NGHTTP2_FLAG_NONE, .data = bad_gzip_frame, .code = .internal },
+        };
+        for (stream_cases) |case| {
+            impl.max_response_header_list_size = case.max_hdr;
+            var cap = StreamCapture{};
+            const cs = try ClientStreamState.init(&impl, "/test.M/S", .{ .limits = .{
+                .max_message_size = 32,
+                .max_inbound_buffer_size = 64,
+                .max_outbound_buffer_size = 128,
+            } }, .{
+                .context = &cap,
+                .on_message = StreamCapture.onMessage,
+                .on_terminal = StreamCapture.onTerminal,
+            });
+            var handle = cs.handle();
+            defer {
+                _ = impl.streams.remove(cs.stream_id);
+                if (cs.loop_owned) releaseStreamLoopOwnership(cs);
+                handle.deinit();
+            }
+            try impl.stream_states.put(impl.allocator, cs, {});
+            try submitClientStream(&impl, cs);
+            try handle.closeSend();
+            try processClientStreamCommands(cs);
+            _ = try transferNghttp2Sessions(impl.session, peer);
+
+            if (case.headers) |hdrs| {
+                try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_headers(peer, case.end_stream, cs.stream_id, null, hdrs.ptr, hdrs.len, null));
+                if (case.data) |bytes| {
+                    var pd = PeerData{ .bytes = bytes };
+                    var prov = c.nghttp2_data_provider2{ .source = .{ .ptr = &pd }, .read_callback = PeerData.read };
+                    try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_data2(peer, c.NGHTTP2_FLAG_NONE, cs.stream_id, &prov));
+                }
+                _ = try transferNghttp2Sessions(peer, impl.session);
+                _ = try transferNghttp2Sessions(impl.session, peer);
+            } else {
+                if (case.empty_headers) {
+                    var hdr_frame: c.nghttp2_frame = std.mem.zeroes(c.nghttp2_frame);
+                    hdr_frame.hd.type = c.NGHTTP2_HEADERS;
+                    hdr_frame.hd.stream_id = cs.stream_id;
+                    hdr_frame.headers.cat = c.NGHTTP2_HCAT_RESPONSE;
+                    _ = onBeginHeaders(impl.session, &hdr_frame, &impl);
+                }
+                _ = onStreamClose(impl.session, cs.stream_id, c.NGHTTP2_NO_ERROR, &impl);
+            }
+            try std.testing.expectEqual(@as(usize, 1), cap.terminals);
+            try std.testing.expectEqual(case.code, cap.code);
+        }
+
+        // 3. terminalizeStreamsForGoAway cleans pending (stream_id < 0) streams too.
+        var cap = StreamCapture{};
+        const pending_cs = try ClientStreamState.init(&impl, "/test.M/Pending", .{}, .{
+            .context = &cap,
+            .on_message = StreamCapture.onMessage,
+            .on_terminal = StreamCapture.onTerminal,
+        });
+        var pending_handle = pending_cs.handle();
+        defer pending_handle.deinit();
+        try impl.stream_states.put(impl.allocator, pending_cs, {});
+        try std.testing.expect(terminalizeStreamsForGoAway(&impl, 1));
+        try std.testing.expectEqual(@as(usize, 1), cap.terminals);
+        try std.testing.expectEqual(status.Code.unavailable, cap.code);
+    }
+}
+
+test "client stream end-to-end resumeReceive, backpressure on_writable, and request metadata" {
+    const server = @import("server.zig");
+    const service = @import("service.zig");
+
+    const SrvState = struct {
+        mutex: std.Io.Mutex = .init,
+        call: ?stream.ServerCall = null,
+        started: std.atomic.Value(bool) = .init(false),
+        saw_meta: std.atomic.Value(bool) = .init(false),
+
+        fn onStartPause(ud: ?*anyopaque, s: stream.ServerStream, ctx: *service.ServerContext) !void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.saw_meta.store(std.mem.eql(u8, ctx.request_metadata.getFirst("x-cli") orelse "", "yes"), .release);
+            var c_handle = try s.retain();
+            defer c_handle.deinit();
+            try c_handle.send("m1", .{});
+            try c_handle.send("m2", .{});
+            try c_handle.send("m3", .{});
+            try c_handle.finish(.ok, &.{});
+        }
+        fn onStartBp(ud: ?*anyopaque, s: stream.ServerStream, _: *service.ServerContext) !void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            const c_handle = try s.retain();
+            self.mutex.lockUncancelable(syncIo());
+            self.call = c_handle;
+            self.mutex.unlock(syncIo());
+            self.started.store(true, .release);
+        }
+        fn onMsg(_: ?*anyopaque, _: stream.ServerStream, _: *service.ServerContext, _: []const u8, _: Compression) !stream.ReceiveAction {
+            return .continue_receiving;
+        }
+        fn onEnd(_: ?*anyopaque, _: stream.ServerStream, _: *service.ServerContext) !void {}
+    };
+
+    var srv = try server.Server.init(std.testing.allocator, .{});
+    defer srv.deinit();
+    var pause_srv: SrvState = .{};
+    var bp_srv: SrvState = .{};
+    defer {
+        bp_srv.mutex.lockUncancelable(syncIo());
+        var retained = bp_srv.call;
+        bp_srv.call = null;
+        bp_srv.mutex.unlock(syncIo());
+        if (retained) |*c_handle| c_handle.deinit();
+    }
+
+    try srv.registerStream("/test.S/Pause", .{
+        .context = &pause_srv,
+        .on_start = SrvState.onStartPause,
+        .on_message = SrvState.onMsg,
+        .on_remote_end = SrvState.onEnd,
+    });
+    try srv.registerStream("/test.S/Bp", .{
+        .context = &bp_srv,
+        .receive_initially_paused = true,
+        .on_start = SrvState.onStartBp,
+        .on_message = SrvState.onMsg,
+        .on_remote_end = SrvState.onEnd,
+    });
+    try srv.start();
+
+    var target_buf: [32]u8 = undefined;
+    const target = try std.fmt.bufPrint(&target_buf, "127.0.0.1:{d}", .{try srv.port()});
+    var ch = try Channel.init(std.testing.allocator, target, .{});
+    defer ch.deinit();
+
+    const CliCap = struct {
+        msgs: std.atomic.Value(usize) = .init(0),
+        writable: std.atomic.Value(bool) = .init(false),
+        done: std.atomic.Value(bool) = .init(false),
+        code: status.Code = .unknown,
+        pause_first: bool = false,
+
+        fn onMsg(ud: ?*anyopaque, _: stream.ClientStream, _: []const u8, _: Compression) stream.ReceiveAction {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            const prev = self.msgs.fetchAdd(1, .acq_rel);
+            return if (self.pause_first and prev == 0) .pause else .continue_receiving;
+        }
+        fn onWritable(ud: ?*anyopaque, _: stream.ClientStream) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.writable.store(true, .release);
+        }
+        fn onTerm(ud: ?*anyopaque, _: stream.ClientStream, s: status.Status, _: *const metadata.Metadata) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.code = s.code;
+            self.done.store(true, .release);
+        }
+    };
+
+    // 1. Paused receive + resumeReceive + request_metadata.
+    {
+        var cap = CliCap{ .pause_first = true };
+        var cs = try ch.openStream("/test.S/Pause", .{
+            .metadata = &.{.{ .key = "x-cli", .value = "yes" }},
+        }, .{
+            .context = &cap,
+            .on_message = CliCap.onMsg,
+            .on_terminal = CliCap.onTerm,
+        });
+        defer cs.deinit();
+        try cs.closeSend();
+        var wait: usize = 0;
+        while (cap.msgs.load(.acquire) < 1 and wait < 2000) : (wait += 1) {
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expectEqual(@as(usize, 1), cap.msgs.load(.acquire));
+        try cs.resumeReceive();
+        wait = 0;
+        while (!cap.done.load(.acquire) and wait < 2000) : (wait += 1) {
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expect(cap.done.load(.acquire));
+        try std.testing.expectEqual(@as(usize, 3), cap.msgs.load(.acquire));
+        try std.testing.expectEqual(status.Code.ok, cap.code);
+        try std.testing.expect(pause_srv.saw_meta.load(.acquire));
+    }
+
+    // 2. Outbound backpressure WouldBlock -> peer resumeReceive -> on_writable.
+    {
+        var cap = CliCap{};
+        var cs = try ch.openStream("/test.S/Bp", .{
+            .limits = .{
+                .max_message_size = 8 * 1024,
+                .max_inbound_buffer_size = 64 * 1024,
+                .max_outbound_buffer_size = 16 * 1024,
+            },
+        }, .{
+            .context = &cap,
+            .on_message = CliCap.onMsg,
+            .on_writable = CliCap.onWritable,
+            .on_terminal = CliCap.onTerm,
+        });
+        defer cs.deinit();
+
+        const chunk = @as([4096]u8, @splat('w'));
+        var hit_wb = false;
+        for (0..64) |_| {
+            cs.send(&chunk, .{}) catch |err| {
+                try std.testing.expectEqual(error.WouldBlock, err);
+                hit_wb = true;
+                break;
+            };
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expect(hit_wb);
+        while (!bp_srv.started.load(.acquire)) try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        try bp_srv.call.?.resumeReceive();
+
+        var wait: usize = 0;
+        while (!cap.writable.load(.acquire) and wait < 2000) : (wait += 1) {
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expect(cap.writable.load(.acquire));
+        try cs.closeSend();
+        try bp_srv.call.?.finish(.ok, &.{});
+        wait = 0;
+        while (!cap.done.load(.acquire) and wait < 2000) : (wait += 1) {
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expectEqual(status.Code.ok, cap.code);
+    }
+}
+
+test "pre-submission unary/stream wakes, stop cleanup, and DNS failure reconnect" {
+    const Cancellation = @import("cancellation.zig").Cancellation;
+    const StreamCap = struct {
+        codes: [4]status.Code = @splat(.ok),
+        count: usize = 0,
+        fn onMsg(_: ?*anyopaque, _: stream.ClientStream, _: []const u8, _: Compression) stream.ReceiveAction {
+            return .continue_receiving;
+        }
+        fn onTerm(ud: ?*anyopaque, _: stream.ClientStream, s: status.Status, _: *const metadata.Metadata) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.codes[self.count] = s.code;
+            self.count += 1;
+        }
+    };
+
+    var host = [_:0]u8{'x'};
+    var owner: SerializedAllocator = undefined;
+    var impl: Impl = undefined;
+    initTestImpl(&impl, &owner, host[0..1 :0]);
+    impl.loop = try transport.initLoop();
+    impl.async_handle = try transport.initWatcher(xev.Async);
+    impl.deadline_timer = try transport.initWatcher(xev.Timer);
+    impl.reconnect_options = .{ .allow_initial_offline = true };
+    impl.reconnect_backoff_ns = std.time.ns_per_s;
+    impl.stream_wake_notify_pending = true;
+    defer {
+        if (impl.session) |s| c.nghttp2_session_del(s);
+        impl.operations.deinit(impl.allocator);
+        impl.streams.deinit(impl.allocator);
+        impl.stream_states.deinit(impl.allocator);
+        impl.deadline_heap.deinit(impl.allocator);
+        impl.pending.deinit(impl.allocator);
+        impl.async_handle.deinit();
+        impl.deadline_timer.deinit();
+        impl.loop.deinit();
+    }
+
+    // 1. processPending with pre-cancelled waiting operation.
+    impl.connection_state = .active;
+    try initializeSession(&impl);
+    while (true) {
+        var bytes: [*c]const u8 = null;
+        const len = c.nghttp2_session_mem_send2(impl.session, &bytes);
+        try std.testing.expect(len >= 0);
+        if (len == 0) break;
+    }
+    var cancel_obj = try Cancellation.init(std.testing.allocator);
+    defer cancel_obj.deinit();
+    const op_cancel = try Operation.init(&impl, "/test.M/Cancel", "", .{ .cancellation = &cancel_obj });
+    defer op_cancel.deinit();
+    cancel_obj.cancel();
+    appendWaitingOperation(&impl, op_cancel);
+    processPending(&impl);
+    try std.testing.expect(op_cancel.done);
+    try std.testing.expectEqual(status.Code.cancelled, op_cancel.response_code);
+
+    // 2. processStreamWakes with pre-cancelled, expired deadline, and inactive connection.
+    var cap = StreamCap{};
+    const cs1 = try ClientStreamState.init(&impl, "/test.M/S1", .{}, .{ .context = &cap, .on_message = StreamCap.onMsg, .on_terminal = StreamCap.onTerm });
+    var h1 = cs1.handle();
+    defer h1.deinit();
+    cs1.cancel_requested = true;
+    try impl.stream_states.put(impl.allocator, cs1, {});
+    wakeClientStreamLocked(cs1);
+
+    const cs2 = try ClientStreamState.init(&impl, "/test.M/S2", .{ .timeout_ns = 1 }, .{ .context = &cap, .on_message = StreamCap.onMsg, .on_terminal = StreamCap.onTerm });
+    var h2 = cs2.handle();
+    defer h2.deinit();
+    cs2.deadline_ns = 1;
+    try impl.stream_states.put(impl.allocator, cs2, {});
+    wakeClientStreamLocked(cs2);
+
+    processStreamWakes(&impl);
+
+    impl.connection_state = .backing_off;
+    const cs3 = try ClientStreamState.init(&impl, "/test.M/S3", .{}, .{ .context = &cap, .on_message = StreamCap.onMsg, .on_terminal = StreamCap.onTerm });
+    var h3 = cs3.handle();
+    defer h3.deinit();
+    try impl.stream_states.put(impl.allocator, cs3, {});
+    wakeClientStreamLocked(cs3);
+    processStreamWakes(&impl);
+
+    try std.testing.expectEqual(@as(usize, 3), cap.count);
+    try std.testing.expectEqual(status.Code.cancelled, cap.codes[0]);
+    try std.testing.expectEqual(status.Code.deadline_exceeded, cap.codes[1]);
+    try std.testing.expectEqual(status.Code.unavailable, cap.codes[2]);
+
+    // 3. onResolved(.failed) -> continueResolvedConnection -> scheduleReconnect.
+    impl.connection_state = .resolving;
+    onResolved(&impl, .failed);
+    try std.testing.expectEqual(ResolveState.failed, impl.resolve_state);
+    continueResolvedConnection(&impl);
+    try std.testing.expectEqual(ConnectionState.backing_off, impl.connection_state);
+
+    // 4. beginStop cleans waiting operations and pending stream_states.
+    const op_stop = try Operation.init(&impl, "/test.M/Stop", "", .{});
+    defer op_stop.deinit();
+    appendWaitingOperation(&impl, op_stop);
+    const cs4 = try ClientStreamState.init(&impl, "/test.M/S4", .{}, .{ .context = &cap, .on_message = StreamCap.onMsg, .on_terminal = StreamCap.onTerm });
+    var h4 = cs4.handle();
+    defer h4.deinit();
+    try impl.stream_states.put(impl.allocator, cs4, {});
+
+    beginStop(&impl, "stop test");
+    try impl.loop.run(.until_done);
+    try std.testing.expect(op_stop.done);
+    try std.testing.expectEqual(status.Code.unavailable, op_stop.response_code);
+    try std.testing.expectEqual(@as(usize, 4), cap.count);
+    try std.testing.expectEqual(status.Code.unavailable, cap.codes[3]);
 }
