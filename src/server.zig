@@ -8152,9 +8152,9 @@ test "server unary request validation covers all HTTP/2 and gRPC error paths" {
     const big_body = @as([1200]u8, @splat('b'));
     const cases = [_]Cases{
         .{ .name = "header too large", .req = .{ .extra_headers = &.{ .{ .key = "x-big-1", .value = &large_header_val }, .{ .key = "x-big-2", .value = &large_header_val } }, .end_stream_on_headers = true }, .expected_status = 8 },
-        .{ .name = "invalid request metadata", .req = .{ .extra_headers = &.{.{ .key = "x-bad-bin", .value = "!!!" }}, .end_stream_on_headers = true }, .expected_status = 3 },
+        .{ .name = "invalid request metadata", .req = .{ .extra_headers = &.{.{ .key = "x-bad-bin", .value = "!!!" }}, .raw_data = "\x00\x00\x00\x00\x00" }, .expected_status = 3 },
         .{ .name = "non-POST method", .req = .{ .method = "GET", .end_stream_on_headers = true }, .expected_status = 12 },
-        .{ .name = "invalid content-type", .req = .{ .content_type = "text/plain", .end_stream_on_headers = true }, .expected_status = 3 },
+        .{ .name = "invalid content-type", .req = .{ .content_type = "text/plain", .raw_data = "\x00\x00\x00\x00\x00" }, .expected_status = 3 },
         .{ .name = "unsupported grpc-encoding", .req = .{ .grpc_encoding = "br", .end_stream_on_headers = true }, .expected_status = 12 },
         .{ .name = "request body too large", .req = .{ .raw_data = &big_body }, .expected_status = 8, .max_request_size = 32 },
         .{ .name = "compressed body exceeds max_request_size", .req = .{ .grpc_encoding = "gzip", .raw_data = gzip_big_body }, .expected_status = 8, .max_request_size = 32 },
@@ -8163,6 +8163,7 @@ test "server unary request validation covers all HTTP/2 and gRPC error paths" {
     };
 
     for (cases) |case| {
+        errdefer std.debug.print("Unary validation case: {s}\n", .{case.name});
         var server = try Server.init(std.testing.allocator, .{ .max_request_size = case.max_request_size });
         defer server.deinit();
         try server.registerUnary("/test.Echo/Unary", service.UnaryHandler.bind(GzipOkUnary, &ok_handler, GzipOkUnary.handle));
@@ -8181,28 +8182,34 @@ test "server unary request validation covers all HTTP/2 and gRPC error paths" {
 }
 
 test "server streaming validation, message/handler errors, pause/resume, and command discard" {
-    const FailMode = enum { none, fail_start, fail_message, pause_on_first };
+    const FailMode = enum { none, fail_start, fail_message };
     const StreamCtx = struct {
         mode: FailMode = .none,
-        stream_id_before_retain: usize = 0,
-        stream_id_after_retain: usize = 0,
+        starts: usize = 0,
         call: ?raw_stream.ServerCall = null,
-        msg_count: usize = 0,
         init_meta_required_err: bool = false,
         not_paused_err: bool = false,
         check_not_paused: bool = false,
 
+        fn failStart(ud: ?*anyopaque, _: raw_stream.ServerStream, _: *service.ServerContext) !void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.starts += 1;
+            return error.StartFailed;
+        }
+
         fn onStart(ud: ?*anyopaque, s: raw_stream.ServerStream, _: *service.ServerContext) !void {
             const self: *@This() = @ptrCast(@alignCast(ud.?));
-            if (self.mode == .fail_start) return error.StartFailed;
-            self.stream_id_before_retain = @backingInt(s.id());
+            const id = s.id();
             var c_handle = try s.retain();
             const keep_retained = self.call == null;
             if (keep_retained) {
                 self.call = c_handle;
             }
-            self.stream_id_after_retain = @backingInt(s.id());
             defer if (!keep_retained) c_handle.deinit();
+            try std.testing.expect(@backingInt(id) != 0);
+            try std.testing.expectEqual(id, s.id());
+            try std.testing.expectEqual(id, c_handle.id());
+            if (!keep_retained) try std.testing.expect(id != self.call.?.id());
 
             // In explicit mode, sending before initial metadata returns InitialMetadataRequired.
             if (s.send("x", .{})) |_| {} else |err| {
@@ -8215,17 +8222,12 @@ test "server streaming validation, message/handler errors, pause/resume, and com
                 }
             }
             try c_handle.sendInitialMetadata(&.{}, .identity);
+            self.starts += 1;
         }
 
-        fn onMessage(ud: ?*anyopaque, s: raw_stream.ServerStream, _: *service.ServerContext, _: []const u8, _: Compression) !raw_stream.ReceiveAction {
+        fn onMessage(ud: ?*anyopaque, _: raw_stream.ServerStream, _: *service.ServerContext, _: []const u8, _: Compression) !raw_stream.ReceiveAction {
             const self: *@This() = @ptrCast(@alignCast(ud.?));
-            self.msg_count += 1;
             if (self.mode == .fail_message) return error.MessageHandlerBoom;
-            if (self.mode == .pause_on_first and self.msg_count == 1) {
-                // Calling resumeReceive during callback sets resume_requested, and also test pause.
-                try s.resumeReceive();
-                return .pause;
-            }
             return .continue_receiving;
         }
 
@@ -8256,12 +8258,11 @@ test "server streaming validation, message/handler errors, pause/resume, and com
         for (cases) |case| {
             var server = try Server.init(std.testing.allocator, .{});
             defer server.deinit();
-            var ctx: StreamCtx = .{ .mode = case.mode };
-            defer if (ctx.call) |*c_handle| c_handle.deinit();
+            var ctx: StreamCtx = .{};
             try server.registerStream("/test.S/F", .{
                 .context = &ctx,
                 .initial_metadata_mode = .explicit,
-                .on_start = StreamCtx.onStart,
+                .on_start = StreamCtx.failStart,
                 .on_message = StreamCtx.onMessage,
                 .on_remote_end = StreamCtx.onRemoteEnd,
             });
@@ -8270,6 +8271,7 @@ test "server streaming validation, message/handler errors, pause/resume, and com
             defer deinitTestConnection(&connection);
 
             try feedCustomTestRequest(&connection, case.req);
+            try std.testing.expectEqual(@as(usize, @intFromBool(case.mode == .fail_start)), ctx.starts);
             var capture = try drainServerTestOutput(&connection);
             defer capture.deinit();
             try std.testing.expectEqual(case.expected_status, capture.stream1_status orelse return error.MissingStatus);
@@ -8322,6 +8324,7 @@ test "server streaming validation, message/handler errors, pause/resume, and com
             defer capture.deinit();
             try std.testing.expectEqual(case.expected_status, capture.stream1_status orelse return error.MissingStatus);
             try std.testing.expect(ctx.not_paused_err);
+            try std.testing.expectEqual(@as(usize, 1), ctx.starts);
         }
     }
 
@@ -8348,8 +8351,7 @@ test "server streaming validation, message/handler errors, pause/resume, and com
         try feedCustomTestRequest(&connection, .{ .stream_id = 1, .path = "/test.S/F", .end_stream_on_headers = false });
         try feedCustomTestRequest(&connection, .{ .stream_id = 3, .include_preface = false, .path = "/test.S/F", .end_stream_on_headers = false });
         try std.testing.expect(ctx.init_meta_required_err);
-        try std.testing.expect(ctx.stream_id_before_retain != 0);
-        try std.testing.expect(ctx.stream_id_after_retain != 0);
+        try std.testing.expectEqual(@as(usize, 2), ctx.starts);
 
         const s1 = connection.streams.get(1).?;
         const s3 = connection.streams.get(3).?;
@@ -8366,6 +8368,9 @@ test "server streaming validation, message/handler errors, pause/resume, and com
         // Test failStreaming when trailer_submitted is true.
         s1.trailer_submitted = true;
         failStreaming(s1, .internal, "late fail");
+        var capture = try drainServerTestOutput(&connection);
+        defer capture.deinit();
+        try std.testing.expect(capture.stream1_reset);
     }
 
     // 4. Server validation and lifecycle guards: InvalidInboundBufferSize and ServerAlreadyStarted.
