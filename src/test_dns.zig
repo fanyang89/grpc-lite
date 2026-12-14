@@ -51,29 +51,39 @@ pub const Server = struct {
         var peer: std.posix.sockaddr.storage = undefined;
         var length: std.posix.socklen_t = @sizeOf(@TypeOf(peer));
         const received = std.c.recvfrom(self.fd, &bytes, bytes.len, 0, @ptrCast(&peer), &length);
-        if (received < 12) return error.InvalidQuery;
-        const size: usize = @intCast(received);
-        var end: usize = 12;
-        while (end < size and bytes[end] != 0) {
-            if (bytes[end] > 63) return error.InvalidQuery;
-            end += 1 + @as(usize, bytes[end]);
-        }
-        end += 5; // Root label, QTYPE and QCLASS.
-        if (end > size) return error.InvalidQuery;
-        const qtype = std.mem.readInt(u16, bytes[end - 4 ..][0..2], .big);
-        if (qtype == 1) _ = self.queries4.fetchAdd(1, .monotonic);
-        if (qtype == 28) _ = self.queries6.fetchAdd(1, .monotonic);
-        const answer = (qtype == 1 and self.ipv4) or (qtype == 28 and self.ipv6);
-        bytes[2] = 0x81;
-        bytes[3] = 0x80;
-        @memcpy(bytes[4..12], &[_]u8{ 0, 1, 0, @intFromBool(answer), 0, 0, 0, 0 });
-        if (answer) {
-            const payload: []const u8 = if (qtype == 1) &.{ 127, 0, 0, 1 } else &std.Io.net.Ip6Address.loopback(0).bytes;
-            @memcpy(bytes[end..][0..12], &[_]u8{ 0xc0, 0x0c, 0, @intCast(qtype), 0, 1, 0, 0, 0, 0, 0, @intCast(payload.len) });
-            end += 12;
-            @memcpy(bytes[end..][0..payload.len], payload);
-            end += payload.len;
-        }
-        if (std.c.sendto(self.fd, &bytes, end, 0, @ptrCast(&peer), length) != end) return error.SendFailed;
+        if (received < 0) return error.ReceiveFailed;
+        const response = try buildResponse(&bytes, @intCast(received), .{ .ipv4 = self.ipv4, .ipv6 = self.ipv6 });
+        if (response.qtype == 1) _ = self.queries4.fetchAdd(1, .monotonic);
+        if (response.qtype == 28) _ = self.queries6.fetchAdd(1, .monotonic);
+        if (std.c.sendto(self.fd, &bytes, response.len, 0, @ptrCast(&peer), length) != response.len) return error.SendFailed;
     }
 };
+
+pub fn buildResponse(bytes: []u8, size: usize, options: struct {
+    ipv4: bool = true,
+    ipv6: bool = true,
+    truncated: bool = false,
+}) !struct { len: usize, qtype: u16 } {
+    if (size < 12 or size > bytes.len) return error.InvalidQuery;
+    var end: usize = 12;
+    while (end < size and bytes[end] != 0) {
+        if (bytes[end] > 63) return error.InvalidQuery;
+        end += 1 + @as(usize, bytes[end]);
+    }
+    end += 5; // Root label, QTYPE and QCLASS.
+    if (end > size) return error.InvalidQuery;
+    const qtype = std.mem.readInt(u16, bytes[end - 4 ..][0..2], .big);
+    const answer = !options.truncated and ((qtype == 1 and options.ipv4) or (qtype == 28 and options.ipv6));
+    bytes[2] = if (options.truncated) 0x83 else 0x81;
+    bytes[3] = 0x80;
+    @memcpy(bytes[4..12], &[_]u8{ 0, 1, 0, @intFromBool(answer), 0, 0, 0, 0 });
+    if (answer) {
+        const payload: []const u8 = if (qtype == 1) &.{ 127, 0, 0, 1 } else &std.Io.net.Ip6Address.loopback(0).bytes;
+        if (bytes.len - end < 12 + payload.len) return error.ResponseTooLarge;
+        @memcpy(bytes[end..][0..12], &[_]u8{ 0xc0, 0x0c, 0, @intCast(qtype), 0, 1, 0, 0, 0, 0, 0, @intCast(payload.len) });
+        end += 12;
+        @memcpy(bytes[end..][0..payload.len], payload);
+        end += payload.len;
+    }
+    return .{ .len = end, .qtype = qtype };
+}

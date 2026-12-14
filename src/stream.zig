@@ -425,3 +425,29 @@ test "client command handle dispatches lifecycle operations" {
     try std.testing.expectEqual(@as(usize, 1), state.resumes);
     try std.testing.expectEqual(@as(usize, 1), state.releases);
 }
+
+test "server stream id dispatches through vtable" {
+    const Dummy = struct {
+        value: u8 = 0,
+        fn send(_: *anyopaque, _: []const u8, _: SendOptions) !void {}
+        fn finish(_: *anyopaque, _: @import("status.zig").Status) !void {}
+        fn resumeReceive(_: *anyopaque) !void {}
+        fn id(context: *anyopaque) ServerCallId {
+            _ = context;
+            return @fromBackingInt(@as(usize, 42));
+        }
+        fn retain(_: *anyopaque) !ServerCall {
+            return error.ServerCallRetentionUnsupported;
+        }
+    };
+    var dummy = Dummy{};
+    const s = ServerStream.initRetainable(
+        &dummy,
+        Dummy.send,
+        Dummy.finish,
+        Dummy.resumeReceive,
+        Dummy.id,
+        Dummy.retain,
+    );
+    try std.testing.expectEqual(@as(usize, 42), @backingInt(s.id()));
+}
