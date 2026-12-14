@@ -2570,3 +2570,363 @@ test "C operational stats match quiescent live owners and support output prefixe
     try expectOperationalOutputPrefixes(ChannelOperationalStats, grpc_lite_channel_get_operational_stats, channel_handle, channel_stats, true);
     try expectOperationalOutputPrefixes(ServerOperationalStats, grpc_lite_server_get_operational_stats, server_handle, server_stats, true);
 }
+
+test "C runtime channel, server validation, and method option validation" {
+    var rt: ?*RuntimeHandle = null;
+    try std.testing.expectEqual(Error.ok, grpc_lite_runtime_create(&rt));
+    defer grpc_lite_runtime_destroy(rt);
+
+    var ch: ?*ChannelHandle = null;
+    const managed_opts: ChannelOptions = .{ .allow_initial_offline = 1 };
+    try std.testing.expectEqual(Error.ok, grpc_lite_channel_create_managed(rt, view("127.0.0.1:50051"), &managed_opts, &ch));
+    grpc_lite_channel_destroy(ch);
+
+    // Invalid Server.init option after parseServerOptions passes (inbound < 64 KiB stream window).
+    var bad_srv_opts: ServerOptions = .{
+        .max_message_size = 1024,
+        .max_inbound_buffer_size = 2048,
+        .max_outbound_buffer_size = 2048,
+    };
+    var bad_srv: ?*ServerHandle = @ptrFromInt(1);
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_create(&bad_srv_opts, &bad_srv));
+    try std.testing.expectEqual(null, bad_srv);
+
+    var srv: ?*ServerHandle = null;
+    try std.testing.expectEqual(Error.ok, grpc_lite_server_create(null, &srv));
+    defer grpc_lite_server_destroy(srv);
+
+    const dummy_cb = struct {
+        fn onMsg(_: ?*anyopaque, _: *ServerStreamHandle, _: *const ServerContextHandle, _: BytesView, _: u32) callconv(.c) u32 {
+            return 0;
+        }
+    };
+    var method_cbs: ServerMethodCallbacks = .{ .on_message = dummy_cb.onMsg };
+
+    // Invalid ServerMethodOptions fields.
+    const bad_size: ServerMethodOptions = .{ .struct_size = 4 };
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_register_stream(srv, view("/test.A/B"), &bad_size, &method_cbs));
+    const bad_pause: ServerMethodOptions = .{ .receive_initially_paused = 2 };
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_register_stream(srv, view("/test.A/B"), &bad_pause, &method_cbs));
+    const bad_meta: ServerMethodOptions = .{ .explicit_initial_metadata = 2 };
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_register_stream(srv, view("/test.A/B"), &bad_meta, &method_cbs));
+
+    // Invalid path and duplicate path error mapping.
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_register_stream(srv, view("bad-path"), null, &method_cbs));
+    try std.testing.expectEqual(Error.ok, grpc_lite_server_register_stream(srv, view("/test.A/Dup"), null, &method_cbs));
+    try std.testing.expectEqual(Error.invalid_state, grpc_lite_server_register_stream(srv, view("/test.A/Dup"), null, &method_cbs));
+}
+
+test "C streaming covers full callback suite, call clone, pause/resume, backpressure, and cancellation" {
+    // Null handle guards for coverage of C ABI validation paths.
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_client_stream_resume_receive(null));
+    grpc_lite_client_stream_cancel(null);
+    try std.testing.expectEqual(@as(usize, 0), grpc_lite_server_stream_id(null));
+    try std.testing.expectEqual(@as(usize, 0), grpc_lite_server_call_id(null));
+    try std.testing.expectEqual(@as(u32, 1), grpc_lite_server_call_is_cancelled(null));
+    try std.testing.expectEqual(@as(u32, 1), grpc_lite_server_call_is_terminal(null));
+    grpc_lite_server_call_abort(null);
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_call_resume_receive(null));
+    var null_clone: ?*ServerCallHandle = @ptrFromInt(1);
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_call_clone(null, &null_clone));
+    try std.testing.expectEqual(null, null_clone);
+    try std.testing.expectEqual(@as(?*const MetadataViewHandle, null), grpc_lite_server_context_request_metadata(null));
+    try std.testing.expectEqual(@as(u32, 0), grpc_lite_server_context_has_deadline(null));
+    try std.testing.expectEqual(@as(u64, 0), grpc_lite_server_context_remaining_time_ns(null));
+
+    const ServerShared = struct {
+        mutex: std.Io.Mutex = .init,
+        closed: bool = false,
+        call: ?*ServerCallHandle = null,
+        cloned_call: ?*ServerCallHandle = null,
+        started: std.atomic.Value(bool) = .init(false),
+        start_failed: std.atomic.Value(bool) = .init(false),
+        saw_metadata: std.atomic.Value(bool) = .init(false),
+        saw_deadline: std.atomic.Value(bool) = .init(false),
+        saw_stream_id: std.atomic.Value(bool) = .init(false),
+        saw_call_id: std.atomic.Value(bool) = .init(false),
+        writable_fired: std.atomic.Value(bool) = .init(false),
+        cancel_fired: std.atomic.Value(bool) = .init(false),
+        terminal_fired: std.atomic.Value(bool) = .init(false),
+        terminal_id: usize = 0,
+        terminal_reason: u32 = 0,
+        saw_msg_count: std.atomic.Value(usize) = .init(0),
+        remote_ended: std.atomic.Value(bool) = .init(false),
+
+        fn releaseCalls(self: *@This()) void {
+            // A timed-out test may leave onStart still acquiring the handles.
+            self.mutex.lockUncancelable(std.testing.io);
+            self.closed = true;
+            self.mutex.unlock(std.testing.io);
+            grpc_lite_server_call_destroy(self.call);
+            grpc_lite_server_call_destroy(self.cloned_call);
+        }
+
+        fn onStart(ud: ?*anyopaque, stream: *ServerStreamHandle, ctx: *const ServerContextHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            const sid = grpc_lite_server_stream_id(stream);
+            self.saw_stream_id.store(sid != 0, .release);
+            if (grpc_lite_server_context_request_metadata(ctx)) |mv| {
+                self.saw_metadata.store(grpc_lite_metadata_view_count(mv) == 1, .release);
+            }
+            const has_dl = grpc_lite_server_context_has_deadline(ctx);
+            const rem_ns = grpc_lite_server_context_remaining_time_ns(ctx);
+            self.saw_deadline.store(has_dl == 1 and rem_ns > 0, .release);
+
+            var call_handle: ?*ServerCallHandle = null;
+            if (grpc_lite_server_stream_retain(stream, &call_handle) != .ok) return self.start_failed.store(true, .release);
+            var cloned: ?*ServerCallHandle = null;
+            if (grpc_lite_server_call_clone(call_handle, &cloned) != .ok) {
+                grpc_lite_server_call_destroy(call_handle);
+                return self.start_failed.store(true, .release);
+            }
+            const cid = grpc_lite_server_call_id(call_handle);
+            const c_cancelled = grpc_lite_server_call_is_cancelled(call_handle);
+            const c_terminal = grpc_lite_server_call_is_terminal(call_handle);
+            self.saw_call_id.store(cid == sid and c_cancelled == 0 and c_terminal == 0, .release);
+
+            self.mutex.lockUncancelable(std.testing.io);
+            if (self.closed) {
+                self.mutex.unlock(std.testing.io);
+                grpc_lite_server_call_destroy(call_handle);
+                grpc_lite_server_call_destroy(cloned);
+                return;
+            }
+            self.call = call_handle;
+            self.cloned_call = cloned;
+            self.mutex.unlock(std.testing.io);
+            self.started.store(true, .release);
+        }
+
+        fn onMessage(ud: ?*anyopaque, _: *ServerStreamHandle, _: *const ServerContextHandle, _: BytesView, _: u32) callconv(.c) u32 {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            _ = self.saw_msg_count.fetchAdd(1, .acq_rel);
+            return 0;
+        }
+
+        fn onRemoteEnd(ud: ?*anyopaque, _: *ServerStreamHandle, _: *const ServerContextHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.remote_ended.store(true, .release);
+        }
+
+        fn onWritable(ud: ?*anyopaque, _: *ServerStreamHandle, _: *const ServerContextHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.writable_fired.store(true, .release);
+        }
+
+        fn onCancel(ud: ?*anyopaque, _: *ServerStreamHandle, _: *const ServerContextHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.cancel_fired.store(true, .release);
+        }
+
+        fn onTerminal(ud: ?*anyopaque, id: usize, reason: u32) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.terminal_id = id;
+            self.terminal_reason = reason;
+            self.terminal_fired.store(true, .release);
+        }
+    };
+
+    const ClientShared = struct {
+        headers_seen: std.atomic.Value(bool) = .init(false),
+        msg_count: std.atomic.Value(usize) = .init(0),
+        first_message: std.atomic.Value(bool) = .init(false),
+        remote_end_seen: std.atomic.Value(bool) = .init(false),
+        writable_seen: std.atomic.Value(bool) = .init(false),
+        terminal_seen: std.atomic.Value(bool) = .init(false),
+        terminal_code: std.atomic.Value(i32) = .init(-1),
+
+        fn waitFor(self: *@This(), flag: *const std.atomic.Value(bool), server: *ServerShared) !void {
+            for (0..5000) |_| {
+                if (flag.load(.acquire)) return;
+                if (server.start_failed.load(.acquire)) return error.ServerCallSetupFailed;
+                if (self.terminal_seen.load(.acquire)) return error.UnexpectedStreamTermination;
+                try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+            }
+            return error.StreamTimeout;
+        }
+
+        fn onHeaders(ud: ?*anyopaque, _: *ClientStreamHandle, _: *const MetadataViewHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.headers_seen.store(true, .release);
+        }
+        fn onMessage(ud: ?*anyopaque, _: *ClientStreamHandle, _: BytesView, _: u32) callconv(.c) u32 {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            const prev = self.msg_count.fetchAdd(1, .acq_rel);
+            if (prev == 0) {
+                self.first_message.store(true, .release);
+                return 1;
+            }
+            return 0;
+        }
+        fn onRemoteEnd(ud: ?*anyopaque, _: *ClientStreamHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.remote_end_seen.store(true, .release);
+        }
+        fn onWritable(ud: ?*anyopaque, _: *ClientStreamHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.writable_seen.store(true, .release);
+        }
+        fn onTerminal(ud: ?*anyopaque, _: *ClientStreamHandle, code: i32, _: BytesView, _: *const MetadataViewHandle) callconv(.c) void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.terminal_code.store(code, .release);
+            self.terminal_seen.store(true, .release);
+        }
+    };
+
+    const frame_size = 4096;
+    const window_size = 64 * 1024;
+    const chunk = @as([frame_size - @import("frame.zig").header_size]u8, @splat('z'));
+    const Scenario = enum { round_trip, cancel, abort };
+    for ([_]Scenario{ .round_trip, .cancel, .abort }) |scenario| {
+        var srv_state: ServerShared = .{};
+        var srv_opts: ServerOptions = .{
+            .max_message_size = chunk.len,
+            .max_inbound_buffer_size = window_size,
+            .max_outbound_buffer_size = frame_size,
+        };
+        var srv: ?*ServerHandle = null;
+        try std.testing.expectEqual(Error.ok, grpc_lite_server_create(&srv_opts, &srv));
+        defer grpc_lite_server_destroy(srv);
+        defer srv_state.releaseCalls();
+
+        const method_opts: ServerMethodOptions = .{
+            .receive_initially_paused = 1,
+            .explicit_initial_metadata = 1,
+        };
+        var method_cbs: ServerMethodCallbacks = .{
+            .user_data = &srv_state,
+            .on_start = ServerShared.onStart,
+            .on_message = ServerShared.onMessage,
+            .on_remote_end = ServerShared.onRemoteEnd,
+            .on_writable = ServerShared.onWritable,
+            .on_cancel = ServerShared.onCancel,
+            .on_terminal = ServerShared.onTerminal,
+        };
+        try std.testing.expectEqual(Error.ok, grpc_lite_server_register_stream(srv, view("/test.CAbi/Full"), &method_opts, &method_cbs));
+        try std.testing.expectEqual(Error.ok, grpc_lite_server_start(srv));
+
+        var port: u32 = 0;
+        try std.testing.expectEqual(Error.ok, grpc_lite_server_port(srv, &port));
+        var target_buf: [32]u8 = undefined;
+        const target = try std.fmt.bufPrint(&target_buf, "127.0.0.1:{d}", .{port});
+
+        var ch: ?*ChannelHandle = null;
+        try std.testing.expectEqual(Error.ok, grpc_lite_channel_create(null, view(target), &ch));
+        defer grpc_lite_channel_destroy(ch);
+
+        var req_meta: ?*MetadataHandle = null;
+        try std.testing.expectEqual(Error.ok, grpc_lite_metadata_create(&req_meta));
+        defer grpc_lite_metadata_destroy(req_meta);
+        try std.testing.expectEqual(Error.ok, grpc_lite_metadata_add(req_meta, view("x-c-key"), view("val")));
+
+        var cli_state: ClientShared = .{};
+        var cli_opts: ClientStreamOptions = .{
+            .metadata = req_meta,
+            .has_timeout = 1,
+            .timeout_ns = 10 * std.time.ns_per_s,
+            .max_message_size = chunk.len,
+            .max_inbound_buffer_size = window_size,
+            .max_outbound_buffer_size = frame_size,
+        };
+        var cli_cbs: ClientStreamCallbacks = .{
+            .user_data = &cli_state,
+            .on_headers = ClientShared.onHeaders,
+            .on_message = ClientShared.onMessage,
+            .on_remote_end = ClientShared.onRemoteEnd,
+            .on_writable = ClientShared.onWritable,
+            .on_terminal = ClientShared.onTerminal,
+        };
+        var stream: ?*ClientStreamHandle = null;
+        try std.testing.expectEqual(Error.ok, grpc_lite_channel_open_stream(ch, view("/test.CAbi/Full"), &cli_opts, &cli_cbs, &stream));
+        defer grpc_lite_client_stream_destroy(stream);
+
+        try cli_state.waitFor(&srv_state.started, &srv_state);
+        try std.testing.expect(srv_state.saw_stream_id.load(.acquire));
+        try std.testing.expect(srv_state.saw_call_id.load(.acquire));
+        try std.testing.expect(srv_state.saw_metadata.load(.acquire));
+        try std.testing.expect(srv_state.saw_deadline.load(.acquire));
+
+        const id = grpc_lite_server_call_id(srv_state.call);
+        const clone = srv_state.cloned_call.?;
+        try std.testing.expectEqual(id, grpc_lite_server_call_id(clone));
+        const queued = window_size / frame_size + 1;
+        switch (scenario) {
+            .round_trip => {
+                inline for (.{ true, false }) |request| {
+                    const send = if (request) grpc_lite_client_stream_send else grpc_lite_server_call_send;
+                    const sender = if (request) stream else srv_state.call;
+                    const writable = if (request) &cli_state.writable_seen else &srv_state.writable_fired;
+                    if (!request) try std.testing.expectEqual(Error.ok, grpc_lite_server_call_send_initial_metadata(srv_state.call, null, 0));
+
+                    // Fill the peer's entire stream window plus one local frame.
+                    // Retry transient queue pressure before testing the stalled window.
+                    for (0..queued) |_| {
+                        while (true) {
+                            writable.store(false, .release);
+                            const result = send(sender, view(&chunk), 0);
+                            if (result == .ok) break;
+                            try std.testing.expectEqual(Error.would_block, result);
+                            try cli_state.waitFor(writable, &srv_state);
+                        }
+                    }
+                    writable.store(false, .release);
+                    try std.testing.expectEqual(Error.would_block, send(sender, view(&chunk), 0));
+                    if (request) {
+                        try std.testing.expectEqual(0, srv_state.saw_msg_count.load(.acquire));
+                        try std.testing.expectEqual(Error.ok, grpc_lite_server_call_resume_receive(srv_state.call));
+                    } else {
+                        try cli_state.waitFor(&cli_state.first_message, &srv_state);
+                        try std.testing.expectEqual(1, cli_state.msg_count.load(.acquire));
+                        try std.testing.expectEqual(Error.ok, grpc_lite_client_stream_resume_receive(stream));
+                    }
+                    try cli_state.waitFor(writable, &srv_state);
+                    try std.testing.expectEqual(Error.ok, send(sender, view(&chunk), 0));
+                    if (request) {
+                        try std.testing.expectEqual(Error.ok, grpc_lite_client_stream_close_send(stream));
+                        try cli_state.waitFor(&srv_state.remote_ended, &srv_state);
+                    }
+                }
+                try std.testing.expectEqual(Error.ok, grpc_lite_server_call_finish(srv_state.call, 0, view("ok"), null));
+                try std.testing.expectEqual(Error.closed, grpc_lite_server_call_finish(srv_state.call, 0, view("dup"), null));
+            },
+            .cancel => grpc_lite_client_stream_cancel(stream),
+            .abort => {
+                grpc_lite_server_call_destroy(srv_state.call);
+                srv_state.call = null;
+                try std.testing.expectEqual(0, grpc_lite_server_call_is_terminal(clone));
+                grpc_lite_server_call_abort(clone);
+            },
+        }
+
+        for (0..5000) |_| {
+            if (cli_state.terminal_seen.load(.acquire) and srv_state.terminal_fired.load(.acquire)) break;
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        }
+        try std.testing.expect(cli_state.terminal_seen.load(.acquire));
+        try std.testing.expect(srv_state.terminal_fired.load(.acquire));
+        try std.testing.expectEqual(id, srv_state.terminal_id);
+        try std.testing.expectEqual(1, grpc_lite_server_call_is_terminal(clone));
+        const reason: raw_stream.ServerTerminalReason = switch (scenario) {
+            .round_trip => .completed,
+            .cancel => .peer_cancelled,
+            .abort => .local_error,
+        };
+        try std.testing.expectEqual(@as(u32, @backingInt(reason)), srv_state.terminal_reason);
+        const code = cli_state.terminal_code.load(.acquire);
+        switch (scenario) {
+            .round_trip => {
+                try std.testing.expect(cli_state.headers_seen.load(.acquire));
+                try std.testing.expect(cli_state.remote_end_seen.load(.acquire));
+                try std.testing.expectEqual(0, code);
+                try std.testing.expectEqual(queued + 1, srv_state.saw_msg_count.load(.acquire));
+                try std.testing.expectEqual(queued + 1, cli_state.msg_count.load(.acquire));
+            },
+            .cancel => {
+                try std.testing.expectEqual(@backingInt(StatusCode.cancelled), code);
+                try std.testing.expect(srv_state.cancel_fired.load(.acquire));
+                try std.testing.expectEqual(1, grpc_lite_server_call_is_cancelled(clone));
+            },
+            .abort => try std.testing.expect(code != 0),
+        }
+    }
+}
