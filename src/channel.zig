@@ -11828,6 +11828,8 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
     const StreamCapture = struct {
         terminals: usize = 0,
         code: status.Code = .unknown,
+        expected_message: ?[]const u8 = null,
+        message_matches: bool = false,
 
         fn onMessage(_: ?*anyopaque, _: stream.ClientStream, _: []const u8, _: Compression) stream.ReceiveAction {
             return .continue_receiving;
@@ -11836,6 +11838,7 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             const self: *@This() = @ptrCast(@alignCast(context.?));
             self.terminals += 1;
             self.code = result.code;
+            if (self.expected_message) |expected| self.message_matches = std.mem.eql(u8, expected, result.message);
         }
     };
 
@@ -11893,6 +11896,7 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             _ = onStreamClose(impl.session, op.stream_id, c.NGHTTP2_NO_ERROR, &impl);
             try std.testing.expect(op.done);
             try std.testing.expectEqual(status.Code.unknown, op.response_code);
+            try std.testing.expectEqualStrings("missing response headers", op.response_message);
         }
 
         // Stream closed cleanly after empty response headers -> missing HTTP status.
@@ -11909,6 +11913,7 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             _ = onStreamClose(impl.session, op.stream_id, c.NGHTTP2_NO_ERROR, &impl);
             try std.testing.expect(op.done);
             try std.testing.expectEqual(status.Code.unknown, op.response_code);
+            try std.testing.expectEqualStrings("missing HTTP status", op.response_message);
         }
 
         const UnaryCase = struct {
@@ -11917,6 +11922,7 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             data: ?[]const u8 = null,
             max_resp: usize = call.default_max_message_size,
             code: status.Code,
+            message: ?[]const u8 = null,
         };
         const big_data = @as([1200]u8, @splat('r'));
         const unary_cases = [_]UnaryCase{
@@ -11927,8 +11933,8 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             .{ .headers = &.{nativeHeader(":status", "429")}, .code = .unavailable },
             .{ .headers = &.{nativeHeader(":status", "502")}, .code = .unavailable },
             .{ .headers = &.{nativeHeader(":status", "500")}, .code = .unknown },
-            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "text/plain") }, .code = .unknown },
-            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .code = .unknown },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "text/plain"), nativeHeader("grpc-status", "0") }, .code = .unknown, .message = "invalid gRPC content-type" },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .code = .unknown, .message = "missing grpc-status" },
             .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-encoding", "br"), nativeHeader("grpc-status", "0") }, .code = .unimplemented },
             .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("x-bad-bin", "!!!"), nativeHeader("grpc-status", "0") }, .code = .internal },
             .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-status", "0") }, .end_stream = c.NGHTTP2_FLAG_NONE, .code = .internal },
@@ -11940,8 +11946,8 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             try submitOperation(&impl, op);
             _ = try transferNghttp2Sessions(impl.session, peer);
             try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_headers(peer, case.end_stream, op.stream_id, null, case.headers.ptr, case.headers.len, null));
-            if (case.data) |bytes| {
-                var pd = PeerData{ .bytes = bytes, .submit_trailer = true };
+            var pd = PeerData{ .bytes = case.data orelse "", .submit_trailer = true };
+            if (case.data != null) {
                 var prov = c.nghttp2_data_provider2{ .source = .{ .ptr = &pd }, .read_callback = PeerData.read };
                 try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_data2(peer, c.NGHTTP2_FLAG_NONE, op.stream_id, &prov));
             }
@@ -11949,6 +11955,7 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             _ = try transferNghttp2Sessions(impl.session, peer);
             try std.testing.expect(op.done);
             try std.testing.expectEqual(case.code, op.response_code);
+            if (case.message) |expected| try std.testing.expectEqualStrings(expected, op.response_message);
         }
     }
 
@@ -11966,14 +11973,15 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             data: ?[]const u8 = null,
             max_hdr: u32 = 64 * 1024,
             code: status.Code,
+            message: ?[]const u8 = null,
         };
         const large_hdr = @as([512]u8, @splat('x'));
         const stream_cases = [_]StreamCase{
-            .{ .headers = null, .code = .unknown },
-            .{ .headers = null, .empty_headers = true, .code = .unknown },
+            .{ .headers = null, .code = .unknown, .message = "missing response headers" },
+            .{ .headers = null, .empty_headers = true, .code = .unknown, .message = "missing HTTP status" },
             .{ .headers = &.{nativeHeader(":status", "503")}, .code = .unavailable },
-            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "text/plain") }, .code = .unknown },
-            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .code = .unknown },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "text/plain"), nativeHeader("grpc-status", "0") }, .code = .unknown, .message = "invalid gRPC content-type" },
+            .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc") }, .code = .unknown, .message = "missing grpc-status" },
             .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-encoding", "br"), nativeHeader("grpc-status", "0") }, .code = .unimplemented },
             .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("x-bad-bin", "!!!"), nativeHeader("grpc-status", "0") }, .code = .internal },
             .{ .headers = &.{ nativeHeader(":status", "200"), nativeHeader("content-type", "application/grpc"), nativeHeader("grpc-status", "0") }, .end_stream = c.NGHTTP2_FLAG_NONE, .code = .internal },
@@ -11984,7 +11992,7 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
         };
         for (stream_cases) |case| {
             impl.max_response_header_list_size = case.max_hdr;
-            var cap = StreamCapture{};
+            var cap = StreamCapture{ .expected_message = case.message };
             const cs = try ClientStreamState.init(&impl, "/test.M/S", .{ .limits = .{
                 .max_message_size = 32,
                 .max_inbound_buffer_size = 64,
@@ -12008,8 +12016,8 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
 
             if (case.headers) |hdrs| {
                 try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_headers(peer, case.end_stream, cs.stream_id, null, hdrs.ptr, hdrs.len, null));
-                if (case.data) |bytes| {
-                    var pd = PeerData{ .bytes = bytes };
+                var pd = PeerData{ .bytes = case.data orelse "" };
+                if (case.data != null) {
                     var prov = c.nghttp2_data_provider2{ .source = .{ .ptr = &pd }, .read_callback = PeerData.read };
                     try std.testing.expectEqual(@as(c_int, 0), c.nghttp2_submit_data2(peer, c.NGHTTP2_FLAG_NONE, cs.stream_id, &prov));
                 }
@@ -12027,6 +12035,7 @@ test "unary and streaming nghttp2 peer validation covers malformed responses and
             }
             try std.testing.expectEqual(@as(usize, 1), cap.terminals);
             try std.testing.expectEqual(case.code, cap.code);
+            if (case.message != null) try std.testing.expect(cap.message_matches);
         }
 
         // 3. terminalizeStreamsForGoAway cleans pending (stream_id < 0) streams too.
@@ -12050,10 +12059,10 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
     const service = @import("service.zig");
 
     const SrvState = struct {
-        mutex: std.Io.Mutex = .init,
         call: ?stream.ServerCall = null,
         started: std.atomic.Value(bool) = .init(false),
         saw_meta: std.atomic.Value(bool) = .init(false),
+        received: usize = 0,
 
         fn onStartPause(ud: ?*anyopaque, s: stream.ServerStream, ctx: *service.ServerContext) !void {
             const self: *@This() = @ptrCast(@alignCast(ud.?));
@@ -12067,28 +12076,38 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
         }
         fn onStartBp(ud: ?*anyopaque, s: stream.ServerStream, _: *service.ServerContext) !void {
             const self: *@This() = @ptrCast(@alignCast(ud.?));
-            const c_handle = try s.retain();
-            self.mutex.lockUncancelable(syncIo());
-            self.call = c_handle;
-            self.mutex.unlock(syncIo());
+            self.call = try s.retain();
             self.started.store(true, .release);
         }
         fn onMsg(_: ?*anyopaque, _: stream.ServerStream, _: *service.ServerContext, _: []const u8, _: Compression) !stream.ReceiveAction {
             return .continue_receiving;
         }
+        fn onMsgBp(ud: ?*anyopaque, s: stream.ServerStream, _: *service.ServerContext, _: []const u8, _: Compression) !stream.ReceiveAction {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            self.received += 1;
+            if (self.received != 1) return .continue_receiving;
+            try s.send("paused", .{});
+            return .pause;
+        }
         fn onEnd(_: ?*anyopaque, _: stream.ServerStream, _: *service.ServerContext) !void {}
+        fn onEndBp(ud: ?*anyopaque, s: stream.ServerStream, _: *service.ServerContext) !void {
+            const self: *@This() = @ptrCast(@alignCast(ud.?));
+            try std.testing.expectEqual(@as(usize, 3), self.received);
+            try s.finish(.ok);
+        }
     };
 
-    var srv = try server.Server.init(std.testing.allocator, .{});
+    const timeout_ns = 2 * std.time.ns_per_s;
+    const chunk = @as([32]u8, @splat('w'));
+    var srv = try server.Server.init(std.testing.allocator, .{ .initial_stream_window_size = chunk.len + frame.header_size });
     defer srv.deinit();
     var pause_srv: SrvState = .{};
     var bp_srv: SrvState = .{};
     defer {
-        bp_srv.mutex.lockUncancelable(syncIo());
-        var retained = bp_srv.call;
-        bp_srv.call = null;
-        bp_srv.mutex.unlock(syncIo());
-        if (retained) |*c_handle| c_handle.deinit();
+        // Join on_start even if the test times out before it publishes the call.
+        srv.shutdown();
+        srv.wait();
+        if (bp_srv.call) |*retained| retained.deinit();
     }
 
     try srv.registerStream("/test.S/Pause", .{
@@ -12099,10 +12118,9 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
     });
     try srv.registerStream("/test.S/Bp", .{
         .context = &bp_srv,
-        .receive_initially_paused = true,
         .on_start = SrvState.onStartBp,
-        .on_message = SrvState.onMsg,
-        .on_remote_end = SrvState.onEnd,
+        .on_message = SrvState.onMsgBp,
+        .on_remote_end = SrvState.onEndBp,
     });
     try srv.start();
 
@@ -12113,6 +12131,7 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
 
     const CliCap = struct {
         msgs: std.atomic.Value(usize) = .init(0),
+        first_received: std.atomic.Value(bool) = .init(false),
         writable: std.atomic.Value(bool) = .init(false),
         done: std.atomic.Value(bool) = .init(false),
         code: status.Code = .unknown,
@@ -12121,6 +12140,7 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
         fn onMsg(ud: ?*anyopaque, _: stream.ClientStream, _: []const u8, _: Compression) stream.ReceiveAction {
             const self: *@This() = @ptrCast(@alignCast(ud.?));
             const prev = self.msgs.fetchAdd(1, .acq_rel);
+            if (prev == 0) self.first_received.store(true, .release);
             return if (self.pause_first and prev == 0) .pause else .continue_receiving;
         }
         fn onWritable(ud: ?*anyopaque, _: stream.ClientStream) void {
@@ -12146,17 +12166,10 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
         });
         defer cs.deinit();
         try cs.closeSend();
-        var wait: usize = 0;
-        while (cap.msgs.load(.acquire) < 1 and wait < 2000) : (wait += 1) {
-            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
-        }
+        try std.testing.expect(waitForTestFlag(&cap.first_received, timeout_ns));
         try std.testing.expectEqual(@as(usize, 1), cap.msgs.load(.acquire));
         try cs.resumeReceive();
-        wait = 0;
-        while (!cap.done.load(.acquire) and wait < 2000) : (wait += 1) {
-            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
-        }
-        try std.testing.expect(cap.done.load(.acquire));
+        try std.testing.expect(waitForTestFlag(&cap.done, timeout_ns));
         try std.testing.expectEqual(@as(usize, 3), cap.msgs.load(.acquire));
         try std.testing.expectEqual(status.Code.ok, cap.code);
         try std.testing.expect(pause_srv.saw_meta.load(.acquire));
@@ -12167,9 +12180,8 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
         var cap = CliCap{};
         var cs = try ch.openStream("/test.S/Bp", .{
             .limits = .{
-                .max_message_size = 8 * 1024,
-                .max_inbound_buffer_size = 64 * 1024,
-                .max_outbound_buffer_size = 16 * 1024,
+                .max_message_size = chunk.len,
+                .max_outbound_buffer_size = chunk.len + frame.header_size,
             },
         }, .{
             .context = &cap,
@@ -12179,31 +12191,19 @@ test "client stream end-to-end resumeReceive, backpressure on_writable, and requ
         });
         defer cs.deinit();
 
-        const chunk = @as([4096]u8, @splat('w'));
-        var hit_wb = false;
-        for (0..64) |_| {
-            cs.send(&chunk, .{}) catch |err| {
-                try std.testing.expectEqual(error.WouldBlock, err);
-                hit_wb = true;
-                break;
-            };
-            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
-        }
-        try std.testing.expect(hit_wb);
-        while (!bp_srv.started.load(.acquire)) try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
+        try std.testing.expect(waitForTestFlag(&bp_srv.started, timeout_ns));
+        // The first frame consumes the peer's entire window. Wait for its reply
+        // so the next frame cannot leave the send buffer until the peer resumes.
+        try cs.send(&chunk, .{});
+        try std.testing.expect(waitForTestFlag(&cap.first_received, timeout_ns));
+        try cs.send(&chunk, .{});
+        try std.testing.expectError(error.WouldBlock, cs.send(&chunk, .{}));
+        try std.testing.expect(!cap.writable.load(.acquire));
         try bp_srv.call.?.resumeReceive();
-
-        var wait: usize = 0;
-        while (!cap.writable.load(.acquire) and wait < 2000) : (wait += 1) {
-            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
-        }
-        try std.testing.expect(cap.writable.load(.acquire));
+        try std.testing.expect(waitForTestFlag(&cap.writable, timeout_ns));
+        try cs.send(&chunk, .{});
         try cs.closeSend();
-        try bp_srv.call.?.finish(.ok, &.{});
-        wait = 0;
-        while (!cap.done.load(.acquire) and wait < 2000) : (wait += 1) {
-            try std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake);
-        }
+        try std.testing.expect(waitForTestFlag(&cap.done, timeout_ns));
         try std.testing.expectEqual(status.Code.ok, cap.code);
     }
 }
@@ -12228,8 +12228,11 @@ test "pre-submission unary/stream wakes, stop cleanup, and DNS failure reconnect
     var impl: Impl = undefined;
     initTestImpl(&impl, &owner, host[0..1 :0]);
     impl.loop = try transport.initLoop();
+    defer impl.loop.deinit();
     impl.async_handle = try transport.initWatcher(xev.Async);
+    defer impl.async_handle.deinit();
     impl.deadline_timer = try transport.initWatcher(xev.Timer);
+    defer impl.deadline_timer.deinit();
     impl.reconnect_options = .{ .allow_initial_offline = true };
     impl.reconnect_backoff_ns = std.time.ns_per_s;
     impl.stream_wake_notify_pending = true;
@@ -12240,9 +12243,6 @@ test "pre-submission unary/stream wakes, stop cleanup, and DNS failure reconnect
         impl.stream_states.deinit(impl.allocator);
         impl.deadline_heap.deinit(impl.allocator);
         impl.pending.deinit(impl.allocator);
-        impl.async_handle.deinit();
-        impl.deadline_timer.deinit();
-        impl.loop.deinit();
     }
 
     // 1. processPending with pre-cancelled waiting operation.
