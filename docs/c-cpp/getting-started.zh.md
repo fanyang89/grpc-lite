@@ -30,7 +30,7 @@ description: 将 grpc-lite 接入 CMake 工程并构建运行首个类型化 C++
 
 需要 **CMake 3.20+**、**Ninja** 与 **Clang** C / C++ 编译器。
 
-从 [GitHub Releases](https://github.com/fanyang89/grpc-lite/releases) 选定版本号（如 `0.7.0`），并**同时**下载对应 tag 的源码压缩包、同版本的转译 C 资产包以及 `.sha256` 校验文件（源码 tag 与资产包版本必须一致；单独的生成 C 资产包不是完整源码包）。设置 `VERSION`（不带 `v`）与 `ARCH`（`x86_64` 或 `arm64`）后执行：
+从 [GitHub Releases](https://github.com/fanyang89/grpc-lite/releases) 选定版本号（如 `0.8.0`），并**同时**下载对应 tag 的源码压缩包、同版本的转译 C 资产包以及 `.sha256` 校验文件（源码 tag 与资产包版本必须一致；单独的生成 C 资产包不是完整源码包）。设置 `VERSION`（不带 `v`）与 `ARCH`（`x86_64` 或 `arm64`）后执行：
 
 ```sh
 VERSION=... # 所选发布版本号

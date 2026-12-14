@@ -44,10 +44,10 @@ target_link_libraries(echo_proto PUBLIC grpc_lite::grpcpp_protobuf)
 GitHub 自动生成的源码压缩包刻意不包含转译后的 C 代码。无 Zig 环境进行 CMake 源码构建时，需将发布 tag 源码与同版本 `grpc-lite-transpiled-c-<version>-linux-<arch>.tar.gz` 资产配对使用（`linux-x86_64` 或 `linux-arm64`，架构不匹配时 CMake 会拒绝）：
 
 ```bash
-sha256sum --check grpc-lite-transpiled-c-0.7.0-linux-x86_64.tar.gz.sha256
-tar -xzf grpc-lite-transpiled-c-0.7.0-linux-x86_64.tar.gz
+sha256sum --check grpc-lite-transpiled-c-0.8.0-linux-x86_64.tar.gz.sha256
+tar -xzf grpc-lite-transpiled-c-0.8.0-linux-x86_64.tar.gz
 cmake -S grpc-lite -B build \
-  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.7.0-linux-x86_64"
+  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.8.0-linux-x86_64"
 ```
 
 - **资产包边界：** 转译 C 资产包仅包含清单、两个生成的 C 编译单元以及对应的 `zig.h`，且仅支持 **Linux x86_64 与 ARM64 明文传输**（CMake 会拒绝 `GRPC_LITE_ENABLE_TLS=ON`）。`sha256sum --check` 仅用于校验文件完整性，不代表发布者身份认证。
@@ -59,7 +59,7 @@ cmake -S grpc-lite -B build \
 
 ```bash
 cmake -S grpc-lite -B build \
-  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.7.0-linux-x86_64" \
+  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.8.0-linux-x86_64" \
   -DGRPC_LITE_NO_NETWORK=ON \
   -DGRPC_LITE_NGHTTP2_URL="file://$PWD/deps/nghttp2.tar.gz" \
   -DGRPC_LITE_NGHTTP2_URL_HASH=SHA256=... \

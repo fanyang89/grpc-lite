@@ -30,7 +30,7 @@ The walkthrough below uses **typed C++** (see [C ABI & pure C](c-abi.md) for a s
 
 Requires **CMake 3.20+**, **Ninja**, and **Clang** C/C++ compilers.
 
-Pick a release tag (for example `0.7.0`) from [GitHub Releases](https://github.com/fanyang89/grpc-lite/releases) and download **all three matching files**: the source archive, the transpiled-C asset bundle for your architecture, and its `.sha256` checksum (source tag and bundle version must match; the transpiled-C tarball alone is not a complete source tree). Set `VERSION` (without leading `v`) and `ARCH` (`x86_64` or `arm64`):
+Pick a release tag (for example `0.8.0`) from [GitHub Releases](https://github.com/fanyang89/grpc-lite/releases) and download **all three matching files**: the source archive, the transpiled-C asset bundle for your architecture, and its `.sha256` checksum (source tag and bundle version must match; the transpiled-C tarball alone is not a complete source tree). Set `VERSION` (without leading `v`) and `ARCH` (`x86_64` or `arm64`):
 
 ```sh
 VERSION=... # Selected release version

@@ -44,10 +44,10 @@ target_link_libraries(echo_proto PUBLIC grpc_lite::grpcpp_protobuf)
 GitHub's auto-generated source archives omit generated C sources by design. To build with CMake without Zig, pair a release tag source checkout with the same version's `grpc-lite-transpiled-c-<version>-linux-<arch>.tar.gz` bundle (`linux-x86_64` or `linux-arm64`; CMake rejects architecture mismatches):
 
 ```bash
-sha256sum --check grpc-lite-transpiled-c-0.7.0-linux-x86_64.tar.gz.sha256
-tar -xzf grpc-lite-transpiled-c-0.7.0-linux-x86_64.tar.gz
+sha256sum --check grpc-lite-transpiled-c-0.8.0-linux-x86_64.tar.gz.sha256
+tar -xzf grpc-lite-transpiled-c-0.8.0-linux-x86_64.tar.gz
 cmake -S grpc-lite -B build \
-  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.7.0-linux-x86_64"
+  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.8.0-linux-x86_64"
 ```
 
 - **Bundle boundaries:** Each transpiled-C archive contains only its manifest, two generated C translation units, and the matching `zig.h`, and supports **cleartext transport on Linux x86_64 and ARM64 only** (CMake rejects `GRPC_LITE_ENABLE_TLS=ON`). `sha256sum --check` verifies file integrity only, not publisher identity.
@@ -59,7 +59,7 @@ Transpiled-C bundles do not vendor `nghttp2` or `c-ares`. For air-gapped builds,
 
 ```bash
 cmake -S grpc-lite -B build \
-  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.7.0-linux-x86_64" \
+  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.8.0-linux-x86_64" \
   -DGRPC_LITE_NO_NETWORK=ON \
   -DGRPC_LITE_NGHTTP2_URL="file://$PWD/deps/nghttp2.tar.gz" \
   -DGRPC_LITE_NGHTTP2_URL_HASH=SHA256=... \

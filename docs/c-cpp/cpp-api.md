@@ -76,7 +76,7 @@ Pair a source checkout with the matching transpiled-C bundle:
 ```bash
 cmake -S grpc-lite/examples/cpp_bounded_executor -B build-bounded -G Ninja \
   -DGRPC_LITE_SOURCE_DIR="$PWD/grpc-lite" \
-  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.7.0-linux-x86_64" \
+  -DGRPC_LITE_TRANSPILED_C_DIR="$PWD/grpc-lite-transpiled-c-0.8.0-linux-x86_64" \
   -DGRPC_LITE_ENABLE_PROTOBUF=OFF \
   -DCMAKE_DISABLE_FIND_PACKAGE_Protobuf=ON
 cmake --build build-bounded --target grpc_lite_bounded_executor
