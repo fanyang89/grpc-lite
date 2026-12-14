@@ -389,22 +389,33 @@ test "fast clock handles initialization, fallback reasons, and validation drift"
         next_validation_cycles.store(std.math.maxInt(u64), .release);
         backend.store(@backingInt(Backend.cycles), .release);
         _ = validatedNow(std.testing.io);
+        try std.testing.expectEqual(Backend.monotonic, loadBackend());
         try std.testing.expectEqualStrings("runtime_drift", fallbackReason());
-
-        // Exercise validateIfDue runtime_drift and invalid_frequency.
-        const current_cycles = readCycles().?;
-        backend.store(@backingInt(Backend.cycles), .release);
-        next_validation_cycles.store(0, .release);
-        validateIfDue(std.testing.io, current_cycles, 0);
-        try std.testing.expectEqualStrings("runtime_drift", fallbackReason());
-
-        backend.store(@backingInt(Backend.cycles), .release);
-        next_validation_cycles.store(0, .release);
-        validation_base_cycles = current_cycles +| 1;
-        validation_base_monotonic_ns = monotonicNow(std.testing.io);
-        validateIfDue(std.testing.io, current_cycles, monotonicNow(std.testing.io));
-        try std.testing.expectEqualStrings("invalid_frequency", fallbackReason());
     }
+
+    // Keep the drift check independent of scheduling delays.
+    var vtable = std.Io.failing.vtable.*;
+    vtable.now = struct {
+        fn fixedNow(_: ?*anyopaque, _: std.Io.Clock) std.Io.Timestamp {
+            return .{ .nanoseconds = std.time.ns_per_s };
+        }
+    }.fixedNow;
+    const io: std.Io = .{ .userdata = null, .vtable = &vtable };
+    fallback_reason.store(@backingInt(FallbackReason.none), .release);
+    backend.store(@backingInt(Backend.cycles), .release);
+    next_validation_cycles.store(0, .release);
+    validateIfDue(io, 1, 0);
+    try std.testing.expectEqual(Backend.monotonic, loadBackend());
+    try std.testing.expectEqualStrings("runtime_drift", fallbackReason());
+
+    fallback_reason.store(@backingInt(FallbackReason.none), .release);
+    backend.store(@backingInt(Backend.cycles), .release);
+    next_validation_cycles.store(0, .release);
+    validation_base_cycles = 2;
+    validation_base_monotonic_ns = 0;
+    validateIfDue(io, 1, monotonicNow(io));
+    try std.testing.expectEqual(Backend.monotonic, loadBackend());
+    try std.testing.expectEqualStrings("invalid_frequency", fallbackReason());
 
     _ = platformSourceIsStable("arm64-vct");
 }

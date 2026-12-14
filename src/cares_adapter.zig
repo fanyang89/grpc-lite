@@ -229,7 +229,8 @@ pub const Adapter = struct {
 
     fn onSocketState(data: ?*anyopaque, fd: c.ares_socket_t, readable: c_int, writable: c_int) callconv(.c) void {
         const self: *Adapter = @ptrCast(@alignCast(data.?));
-        if (self.destroying) {
+        // A close notification can follow a failed watch allocation.
+        if (self.destroying or (readable == 0 and writable == 0)) {
             const watch = self.watches.get(fd) orelse return;
             watch.want_read = false;
             watch.want_write = false;
@@ -300,8 +301,9 @@ pub const Adapter = struct {
         if (self.destroying) return .disarm;
         if (self.integration_failed) {
             self.integration_failed = false;
+            if (!self.query_active) return .disarm;
             self.force_failure = true;
-            if (self.query_active) c.ares_cancel(self.channel);
+            c.ares_cancel(self.channel);
             return .disarm;
         }
         _ = c.ares_process_fds(self.channel, null, 0, c.ARES_PROCESS_FLAG_NONE);
@@ -312,6 +314,8 @@ pub const Adapter = struct {
     fn onResolved(data: ?*anyopaque, status: c_int, _: c_int, result: ?*c.ares_addrinfo) callconv(.c) void {
         const self: *Adapter = @ptrCast(@alignCast(data.?));
         self.query_active = false;
+        // Cancellation can complete before the deferred watch failure runs.
+        self.integration_failed = false;
         defer if (result) |value| c.ares_freeaddrinfo(value);
         const callback = self.callback orelse return;
         const context = self.callback_context;
@@ -618,34 +622,31 @@ test "DNS falls back to TCP on truncated UDP responses and handles write cancell
             _ = std.c.close(self.tcp_fd);
         }
 
-        fn buildResponse(bytes: []u8, size: usize, truncated: bool) !usize {
-            if (size < 12) return error.InvalidQuery;
-            var end: usize = 12;
-            while (end < size and bytes[end] != 0) {
-                if (bytes[end] > 63) return error.InvalidQuery;
-                end += 1 + @as(usize, bytes[end]);
+        const buildResponse = @import("test_dns.zig").buildResponse;
+
+        fn readAll(self: *@This(), fd: std.posix.fd_t, bytes: []u8) bool {
+            var rest = bytes;
+            while (rest.len != 0) {
+                if (self.stopped.load(.acquire)) return false;
+                var pfd = std.posix.pollfd{ .fd = fd, .events = std.posix.POLL.IN, .revents = 0 };
+                const ready = std.c.poll(@ptrCast(&pfd), 1, 20);
+                if (ready == 0) continue;
+                if (ready < 0) return false;
+                const n = std.c.recv(fd, rest.ptr, rest.len, 0);
+                if (n <= 0) return false;
+                rest = rest[@intCast(n)..];
             }
-            end += 5;
-            if (end > size) return error.InvalidQuery;
-            const qtype = std.mem.readInt(u16, bytes[end - 4 ..][0..2], .big);
-            if (truncated) {
-                bytes[2] = 0x83;
-                bytes[3] = 0x80;
-                @memcpy(bytes[4..12], &[_]u8{ 0, 1, 0, 0, 0, 0, 0, 0 });
-                return end;
+            return true;
+        }
+
+        fn sendAll(fd: std.posix.fd_t, bytes: []const u8) bool {
+            var rest = bytes;
+            while (rest.len != 0) {
+                const n = std.c.send(fd, rest.ptr, rest.len, std.posix.MSG.NOSIGNAL);
+                if (n <= 0) return false;
+                rest = rest[@intCast(n)..];
             }
-            const answer = (qtype == 1 or qtype == 28);
-            bytes[2] = 0x81;
-            bytes[3] = 0x80;
-            @memcpy(bytes[4..12], &[_]u8{ 0, 1, 0, @intFromBool(answer), 0, 0, 0, 0 });
-            if (answer) {
-                const payload: []const u8 = if (qtype == 1) &.{ 127, 0, 0, 1 } else &std.Io.net.Ip6Address.loopback(0).bytes;
-                @memcpy(bytes[end..][0..12], &[_]u8{ 0xc0, 0x0c, 0, @intCast(qtype), 0, 1, 0, 0, 0, 0, 0, @intCast(payload.len) });
-                end += 12;
-                @memcpy(bytes[end..][0..payload.len], payload);
-                end += payload.len;
-            }
-            return end;
+            return true;
         }
 
         fn run(self: *@This()) void {
@@ -661,8 +662,8 @@ test "DNS falls back to TCP on truncated UDP responses and handles write cancell
                     var length: std.posix.socklen_t = @sizeOf(@TypeOf(peer));
                     const recvd = std.c.recvfrom(self.udp_fd, &bytes, bytes.len, 0, @ptrCast(&peer), &length);
                     if (recvd >= 12) {
-                        if (buildResponse(&bytes, @intCast(recvd), true)) |n| {
-                            _ = std.c.sendto(self.udp_fd, &bytes, n, 0, @ptrCast(&peer), length);
+                        if (buildResponse(&bytes, @intCast(recvd), .{ .truncated = true })) |response| {
+                            _ = std.c.sendto(self.udp_fd, &bytes, response.len, 0, @ptrCast(&peer), length);
                         } else |_| {}
                     }
                 }
@@ -672,26 +673,15 @@ test "DNS falls back to TCP on truncated UDP responses and handles write cancell
                         defer _ = std.c.close(client_fd);
                         self.saw_tcp.store(true, .release);
                         while (!self.stopped.load(.acquire)) {
-                            var tcp_pfd = [_]std.posix.pollfd{.{ .fd = client_fd, .events = std.posix.POLL.IN, .revents = 0 }};
-                            if (std.c.poll(@ptrCast(&tcp_pfd), 1, 20) <= 0) continue;
                             var len_buf: [2]u8 = undefined;
-                            if (std.c.recv(client_fd, &len_buf, 2, 0) != 2) break;
+                            if (!self.readAll(client_fd, &len_buf)) break;
                             const msg_len = std.mem.readInt(u16, &len_buf, .big);
-                            if (msg_len > 512) break;
-                            var bytes: [512]u8 = undefined;
-                            var got: usize = 0;
-                            while (got < msg_len) {
-                                const n = std.c.recv(client_fd, bytes[got..msg_len].ptr, msg_len - got, 0);
-                                if (n <= 0) break;
-                                got += @intCast(n);
-                            }
-                            if (got != msg_len) break;
-                            if (buildResponse(&bytes, got, false)) |resp_len| {
-                                var frame: [514]u8 = undefined;
-                                std.mem.writeInt(u16, frame[0..2], @intCast(resp_len), .big);
-                                @memcpy(frame[2..][0..resp_len], bytes[0..resp_len]);
-                                _ = std.c.send(client_fd, &frame, 2 + resp_len, 0);
-                            } else |_| break;
+                            var frame: [514]u8 = undefined;
+                            const bytes = frame[2..];
+                            if (msg_len > bytes.len or !self.readAll(client_fd, bytes[0..msg_len])) break;
+                            const response = buildResponse(bytes, msg_len, .{}) catch break;
+                            std.mem.writeInt(u16, frame[0..2], @intCast(response.len), .big);
+                            if (!sendAll(client_fd, frame[0 .. 2 + response.len])) break;
                         }
                     }
                 }
@@ -705,7 +695,10 @@ test "DNS falls back to TCP on truncated UDP responses and handles write cancell
 
     var loop = try transport.initLoop();
     var adapter: Adapter = undefined;
-    try adapter.init(std.testing.allocator, &loop);
+    adapter.init(std.testing.allocator, &loop) catch |err| {
+        loop.deinit();
+        return err;
+    };
     defer {
         adapter.shutdown();
         loop.run(.until_done) catch {};
@@ -756,21 +749,39 @@ test "adapter recovers cleanly from watch and result allocation failures" {
     try dns.start();
 
     const Outcome = struct {
+        count: usize = 0,
         result: ?ResolveResult = null,
         fn complete(context: ?*anyopaque, result: ResolveResult) void {
             const self: *@This() = @ptrCast(@alignCast(context.?));
+            self.count += 1;
             self.result = result;
+        }
+
+        fn resolve(adapter: *Adapter, host: [:0]const u8) !bool {
+            var outcome: @This() = .{};
+            try adapter.resolve(host, 50051, &outcome, complete);
+            try adapter.loop.run(.until_done);
+            const result = outcome.result orelse return error.MissingCallback;
+            defer if (result == .addresses) adapter.allocator.free(result.addresses);
+            try std.testing.expectEqual(@as(usize, 1), outcome.count);
+            try std.testing.expectEqual(@as(usize, 0), adapter.watches.count());
+            try std.testing.expect(result != .cancelled);
+            return result == .addresses;
         }
     };
 
-    var saw_success = false;
-    for (0..8) |fail_index| {
+    // Exercise cancellation with and without draining the failure timer before reuse.
+    for (0..10) |attempt| {
+        const fail_index = attempt -| 2;
         var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{
             .fail_index = fail_index,
         });
         var loop = try transport.initLoop();
         var adapter: Adapter = undefined;
-        try adapter.init(failing.allocator(), &loop);
+        adapter.init(failing.allocator(), &loop) catch |err| {
+            loop.deinit();
+            return err;
+        };
         defer {
             adapter.shutdown();
             loop.run(.until_done) catch {};
@@ -781,20 +792,26 @@ test "adapter recovers cleanly from watch and result allocation failures" {
         const endpoint = try std.fmt.bufPrintSentinel(&endpoint_buf, "127.0.0.1:{d}", .{dns.port}, 0);
         try std.testing.expectEqual(c.ARES_SUCCESS, c.ares_set_servers_ports_csv(adapter.channel, endpoint));
 
-        var outcome: Outcome = .{};
-        try adapter.resolve("oom-fixture.test.", 50051, &outcome, Outcome.complete);
-        try loop.run(.until_done);
-
-        const result = outcome.result orelse return error.MissingCallback;
-        switch (result) {
-            .addresses => |addresses| {
-                failing.allocator().free(addresses);
-                saw_success = true;
-                break;
-            },
-            .failed => {},
-            .cancelled => return error.UnexpectedCancelled,
+        if (attempt < 2) {
+            var cancelled = Outcome{};
+            try adapter.resolve("oom-fixture.test.", 50051, &cancelled, Outcome.complete);
+            adapter.cancel();
+            if (attempt == 0) try loop.run(.until_done);
+            try std.testing.expect(failing.has_induced_failure);
+            try std.testing.expectEqual(@as(usize, 1), cancelled.count);
+            try std.testing.expect(cancelled.result.? == .cancelled);
+            failing.fail_index = std.math.maxInt(usize);
+            try std.testing.expect(try Outcome.resolve(&adapter, "after-cancel.test."));
+            continue;
         }
+        const success = try Outcome.resolve(&adapter, "oom-fixture.test.");
+        try std.testing.expectEqual(!failing.has_induced_failure, success);
+        if (success) {
+            try std.testing.expect(fail_index > 0);
+            return;
+        }
+        failing.fail_index = std.math.maxInt(usize);
+        try std.testing.expect(try Outcome.resolve(&adapter, "recovery-fixture.test."));
     }
-    try std.testing.expect(saw_success);
+    return error.NoSuccessfulResolution;
 }

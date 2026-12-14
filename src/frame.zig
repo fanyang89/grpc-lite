@@ -653,6 +653,8 @@ test "decoder compacts buffer when half consumed with remaining bytes" {
     try std.testing.expect(decoder.offset >= decoder.buffer.items.len / 2);
 
     try decoder.feedBounded(second[4..], 1024);
+    try std.testing.expectEqual(@as(usize, 0), decoder.offset);
+    try std.testing.expectEqual(second.len, decoder.buffer.items.len);
     const taken_second = (try decoder.nextMessage()).?;
     defer std.testing.allocator.free(taken_second.payload);
     try std.testing.expectEqualStrings("second", taken_second.payload);

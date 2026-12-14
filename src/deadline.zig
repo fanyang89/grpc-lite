@@ -43,8 +43,8 @@ pub fn formatTimeout(buffer: []u8, timeout_ns: u64) []const u8 {
             return std.fmt.bufPrint(buffer, "{d}{c}", .{ value, unit.suffix }) catch unreachable;
         }
     }
-    const hours = @max(@as(u64, 1), std.math.divCeil(u64, timeout_ns, 60 * 60 * std.time.ns_per_s) catch 1);
-    return std.fmt.bufPrint(buffer, "{d}H", .{@min(hours, 99_999_999)}) catch unreachable;
+    const hours = std.math.divCeil(u64, timeout_ns, std.time.ns_per_hour) catch unreachable;
+    return std.fmt.bufPrint(buffer, "{d}H", .{hours}) catch unreachable;
 }
 
 pub fn parseTimeout(value: []const u8) error{InvalidTimeout}!u64 {
