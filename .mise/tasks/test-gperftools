@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
-    exec bazel test --config=profile //:core //:gperftools_test //:profile_env_test "$@"
+    exec bazel test --nocache_test_results --config=profile //:core //:gperftools_test //:profile_env_test "$@"
 fi
 mise run prepare-gperftools
 zig build test -Dgperftools=true --summary all "$@"

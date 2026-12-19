@@ -5,6 +5,12 @@ runtime contracts live in [user documentation](../docs/index.md).
 
 ## Build and validate
 
+Install `protoc` on the host before running the commands below. Mise uses
+Bazel for repository builds. Programs and SDK files are under `bazel-bin`
+and `bazel-bin/sdk`. Edit the declarations in `build/defs` and regenerate
+the Zig package with `mise exec -- bazel run //export:update -- --replace-root`. Verify it
+with `mise exec -- bazel test //export:check_tracked`.
+
 ```sh
 mise install
 mise run bootstrap
@@ -74,7 +80,7 @@ investigation. Link to historical evidence only as optional supporting material.
 
 ## Bazel migration
 
-- [Bazel build and verification](bazel.md): run the parallel build, export
+- [Bazel build and verification](bazel.md): run the repository build, export
   a standalone Zig package and test local release bundles.
 - [Migration design](bazel-migration.md) and [baseline](bazel-baseline.md):
   build ownership, compatibility, migration gates and rollback.

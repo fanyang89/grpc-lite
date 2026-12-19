@@ -102,6 +102,12 @@ package_worktree() {
 }
 
 prepare_package() {
+    if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel && -z ${GRPC_LITE_ZIG_ARCHIVE:-} ]]; then
+        (cd "$project_root" && bazel build //dist:zig_source)
+        local version
+        version=$(python3 "$project_root/tools/check_release_version.py")
+        GRPC_LITE_ZIG_ARCHIVE="$project_root/bazel-bin/zig_export/grpc-lite-$version.tar.gz"
+    fi
     package_source="$work_dir/package"
     mkdir -p "$package_source"
     if [[ -n ${GRPC_LITE_ZIG_ARCHIVE:-} ]]; then
