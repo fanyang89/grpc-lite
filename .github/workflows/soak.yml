@@ -104,6 +104,9 @@ jobs:
     timeout-minutes: 25
     env:
       STREAMING_SOAK_MODE: ${{ github.event_name == 'pull_request' && 'smoke' || inputs.streaming_mode || 'extended' }}
+      # The harness timeout includes a cold Bazel build and Go compilation.
+      # Allow 600 seconds beyond the 10s smoke or 600s extended workload.
+      STREAMING_SOAK_TIMEOUT_SECONDS: ${{ (github.event_name == 'pull_request' || inputs.streaming_mode == 'smoke') && '610' || '1200' }}
       STREAMING_SOAK_SEED: ${{ inputs.streaming_seed || '47' }}
     steps:
       - name: Checkout
