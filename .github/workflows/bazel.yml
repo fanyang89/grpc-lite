@@ -87,6 +87,7 @@ jobs:
             bazel test --nocache_test_results --config=${{ matrix.group }} --config=tsan //:core_test //:raw_consumer
           fi
 
+  # Keep independent checks off the same 90-minute critical path.
   parity:
     needs: dependencies
     strategy:
@@ -96,10 +97,12 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &parity-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+      - &parity-mise
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           version: 2026.7.14
       - uses: ./.github/actions/dependencies
@@ -117,6 +120,19 @@ jobs:
           bazel test --config=epoll //:core_test
           bazel test --config=mbedtls //:core_test //:raw_consumer
           git diff --exit-code -- MODULE.bazel.lock
+
+  packages:
+    needs: dependencies
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - *parity-checkout
+      - *parity-mise
+      - uses: ./.github/actions/dependencies
       - name: Exercise the standalone Zig archive
         run: |
           bazel build //dist:zig_source //:demo_proto
@@ -128,6 +144,21 @@ jobs:
           bash tests/consumer/run_typed_async.sh
           bash build/check_checkout.sh
           python3 build/check_git_archive.py
+      - name: Compare independent generated C builds and run offline consumers
+        run: GRPC_LITE_BUILD_SYSTEM=bazel mise run test-consumer-cmake-c
+
+  peers:
+    needs: dependencies
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - *parity-checkout
+      - *parity-mise
+      - uses: ./.github/actions/dependencies
       - name: Verify the installed ABI
         run: GRPC_LITE_BUILD_SYSTEM=bazel bash tests/consumer/run_abi.sh
       - name: Check C++ SDK and cleartext peers
@@ -141,14 +172,6 @@ jobs:
           bash tests/official/run_unary.sh
           INTEROP_SERVER_MODE=task bash tests/official/run_unary.sh
           bash tests/official/run_http2_edge.sh
-      - name: Check native instrumentation and profiling
-        if: matrix.runner == 'ubuntu-24.04'
-        run: |
-          bazel test --config=tsan //:core_test //:raw_consumer
-          bazel test --config=ubsan //:core_test //:raw_consumer
-          bazel test --config=profile //:gperftools_test //:profile_env_test
-          bazel test --config=profile --define=tcmalloc=false //:gperftools_test //:profile_env_test //:core_test
-          bazel test --define=tcmalloc=true //:gperftools_test //:core_test //:c-api-smoke
       - uses: ./.github/actions/openssl
       - name: Exercise OpenSSL and grpc-go TLS peers
         env:
@@ -158,5 +181,19 @@ jobs:
           bash tests/official/run_tls.sh
           INTEROP_SERVER_MODE=task bash tests/official/run_tls.sh
           bash tests/official/run_http2.sh
-      - name: Compare independent generated C builds and run offline consumers
-        run: GRPC_LITE_BUILD_SYSTEM=bazel mise run test-consumer-cmake-c
+
+  instrumentation:
+    needs: dependencies
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *parity-checkout
+      - *parity-mise
+      - uses: ./.github/actions/dependencies
+      - name: Check native instrumentation and profiling
+        run: |
+          bazel test --config=tsan //:core_test //:raw_consumer
+          bazel test --config=ubsan //:core_test //:raw_consumer
+          bazel test --config=profile //:gperftools_test //:profile_env_test
+          bazel test --config=profile --define=tcmalloc=false //:gperftools_test //:profile_env_test //:core_test
+          bazel test --define=tcmalloc=true //:gperftools_test //:core_test //:c-api-smoke
