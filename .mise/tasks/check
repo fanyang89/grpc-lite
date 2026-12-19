@@ -10,41 +10,35 @@ actionlint
 python3 tools/check_release_version.py
 python3 tests/check_release_version_test.py
 python3 tests/prepare_dependencies_test.py
+python3 build/check_callers.py
+bazel test --nocache_test_results //export:check //export:check_tracked
 bash tests/consumer/run_abi.sh
 
 mise run test-consumer-cmake-c
 
-zig build
-zig build -Doptimize=ReleaseSafe
-zig build test --summary all
-zig build test -Doptimize=ReleaseSafe --summary all
-zig build test-async -Dzio=true --summary all --test-timeout 30s
-zig build test-async -Dzio=true -Doptimize=ReleaseSafe --summary all --test-timeout 30s
+mise run build
+mise run test
+mise run test-async
+mise run build-release-safe
+mise run test-release-safe
+bazel test --nocache_test_results --config=safe --test_timeout=30 //:async
 
 tests/consumer/run_raw.sh
 bash tests/consumer/run_typed_async.sh
 tests/consumer/run_cpp.sh
 
-TSAN_OPTIONS="halt_on_error=1:exitcode=66:suppressions=$project_root/tools/tsan.supp" \
-    zig build test -Dzio=true -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseSafe \
-    -Dsanitize-thread=true -Dsanitize-c=false --summary all --test-timeout 30s
-UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-    zig build test -Doptimize=Debug -Dsanitize-thread=false -Dsanitize-c=true --summary all
+mise run test-tsan
+mise run test-ubsan
 
-.mise/tasks/prepare-tls-deps
-zig build test -Dtls-backend=mbedtls -Doptimize=ReleaseSafe --summary all
-zig build test -Dtls=true --summary all
-zig build test -Dtls=true -Doptimize=ReleaseSafe --summary all
-TSAN_OPTIONS="halt_on_error=1:exitcode=66:suppressions=$project_root/tools/tsan.supp" \
-    zig build test -Dtls=true -Doptimize=ReleaseSafe \
-    -Dsanitize-thread=true -Dsanitize-c=false --summary all --test-timeout 30s
-UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-    zig build test -Dtls=true -Dsanitize-thread=false -Dsanitize-c=true --summary all
+bazel test --nocache_test_results --config=mbedtls --config=safe //:core
+mise run test-tls
+mise run test-tls-release-safe
+mise run test-tls-tsan
+mise run test-tls-ubsan
 
-.mise/tasks/prepare-gperftools
-zig build test -Dgperftools=true --summary all
-zig build test -Dgperftools=true -Dtcmalloc=false --summary all
-zig build test -Dgperftools=false -Dtcmalloc=true --summary all
+mise run test-gperftools
+bazel test --nocache_test_results --config=profile --define=tcmalloc=false //:core //:gperftools_test //:profile_env_test
+bazel test --nocache_test_results --define=tcmalloc=true //:core //:gperftools_test
 
 scripts/interop.sh
 tests/official/run_unary.sh

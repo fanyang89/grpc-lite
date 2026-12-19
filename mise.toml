@@ -1,4 +1,5 @@
 [env]
+GRPC_LITE_BUILD_SYSTEM = "bazel"
 ZIG_GLOBAL_CACHE_DIR = "{{ config_root }}/.zig-cache/dependencies"
 
 [tools]
@@ -14,7 +15,7 @@ actionlint = "1.7.12"
 [tasks.bootstrap]
 description = "Fetch build dependencies"
 depends = ["prepare-dependencies"]
-run = "zig build --fetch=needed"
+run = "bazel fetch //:programs //sdk:cpp //:core //:async //:consumers //dist:zig_source"
 
 [tasks.prepare-dependencies]
 description = "Download and verify all pinned Zig dependencies, including lazy and transitive packages"
@@ -34,7 +35,7 @@ run = "npm --prefix website run typecheck && npm --prefix website run build"
 
 [tasks.build]
 description = "Build grpc-lite"
-run = "zig build"
+run = "bazel build //:programs //sdk:cpp //dist:zig_source"
 
 [tasks.bazel-build]
 description = "Build the SDK, peer programs and Zig package with Bazel"
@@ -46,7 +47,7 @@ run = "bazel test //:core //:async //:consumers //export:check"
 
 [tasks.build-release-safe]
 description = "Build grpc-lite with ReleaseSafe optimization"
-run = "zig build -Doptimize=ReleaseSafe"
+run = "bazel build --config=safe //:programs //sdk:cpp //dist:zig_source"
 
 [tasks.transpile-c]
 description = "Generate local C sources for CMake consumers"
@@ -70,23 +71,23 @@ run = "python3 tests/check_release_version_test.py"
 
 [tasks.test]
 description = "Run all tests"
-run = "zig build test --summary all"
+run = "bazel test --nocache_test_results //:core //:consumers //export:check //export:check_tracked"
 
 [tasks.test-streaming-lifecycle]
 description = "Smoke-test normal, interrupted, and pre-handler failure lifecycles"
-run = "zig build test-streaming-lifecycle -Dprotobuf=false --summary all"
+run = "bazel test --nocache_test_results //:lifecycle_test"
 
 [tasks.test-release-safe]
 description = "Run all tests with ReleaseSafe optimization"
-run = "zig build test -Doptimize=ReleaseSafe --summary all"
+run = "bazel test --nocache_test_results --config=safe //:core //:consumers"
 
 [tasks.test-async]
 description = "Run raw and typed task client/server integration tests with zio"
-run = "zig build test-async -Dzio=true --summary all --test-timeout 30s"
+run = "bazel test --nocache_test_results --test_timeout=30 //:async"
 
 [tasks.example-zio-typed]
 description = "Run a self-contained typed unary and streaming example on one zio executor"
-run = "zig build run-zio-typed -Dzio=true"
+run = "bazel run //:typed_consumer"
 
 [tasks.coverage]
 description = "Generate core Zig coverage with kcov"
@@ -94,31 +95,31 @@ run = "tools/coverage.sh"
 
 [tasks.test-tsan]
 description = "Run all tests with ThreadSanitizer"
-run = "TSAN_OPTIONS=halt_on_error=1:exitcode=66:suppressions=$PWD/tools/tsan.supp zig build test -Dzio=true -Dtarget=x86_64-linux-gnu -Doptimize=ReleaseSafe -Dsanitize-thread=true -Dsanitize-c=false --summary all --test-timeout 30s"
+run = "bazel test --nocache_test_results --config=tsan --test_timeout=30 //:core //:async"
 
 [tasks.test-ubsan]
 description = "Run all tests with C undefined behavior detection"
-run = "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 zig build test -Doptimize=Debug -Dsanitize-thread=false -Dsanitize-c=true --summary all"
+run = "bazel test --nocache_test_results --config=ubsan //:core"
 
 [tasks.test-tls]
 description = "Run all tests with optional TLS support"
 depends = ["prepare-tls-deps"]
-run = "zig build test -Dtls=true --summary all"
+run = "bazel test --nocache_test_results --config=openssl //:core"
 
 [tasks.test-tls-release-safe]
 description = "Run TLS tests with ReleaseSafe optimization"
 depends = ["prepare-tls-deps"]
-run = "zig build test -Dtls=true -Doptimize=ReleaseSafe --summary all"
+run = "bazel test --nocache_test_results --config=openssl --config=safe //:core"
 
 [tasks.test-tls-tsan]
 description = "Run TLS tests with ThreadSanitizer"
 depends = ["prepare-tls-deps"]
-run = "TSAN_OPTIONS=halt_on_error=1:exitcode=66:suppressions=$PWD/tools/tsan.supp zig build test -Dtls=true -Doptimize=ReleaseSafe -Dsanitize-thread=true -Dsanitize-c=false --summary all --test-timeout 30s"
+run = "bazel test --nocache_test_results --config=openssl --config=tsan --test_timeout=30 //:core"
 
 [tasks.test-tls-ubsan]
 description = "Run TLS tests with C undefined behavior detection"
 depends = ["prepare-tls-deps"]
-run = "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 zig build test -Dtls=true -Dsanitize-thread=false -Dsanitize-c=true --summary all"
+run = "bazel test --nocache_test_results --config=openssl --config=ubsan //:core"
 
 [tasks.test-consumer]
 description = "Build and run raw public API consumers from the package archive"
@@ -146,19 +147,19 @@ test "$#" -eq 1 && tests/consumer/run_cmake_c.sh "$1" "$1.sha256"
 
 [tasks.gen-proto]
 description = "Generate Zig protobuf sources"
-run = "zig build gen-proto"
+run = "bazel build //:demo_proto && install -Dm644 bazel-bin/demo.pb.zig .zig-cache/generated/demo.pb.zig"
 
 [tasks.gen-grpcpp]
 description = "Generate synchronous C++ service glue"
-run = "zig build gen-grpcpp"
+run = "bazel build //:gen-grpcpp && install -Dm644 -t .zig-cache/generated-grpcpp bazel-bin/gen-grpcpp/cpp_codegen.grpc.pb.*"
 
 [tasks.gen-interop-proto]
 description = "Generate official gRPC interop protobuf sources"
-run = "zig build gen-interop-proto"
+run = "bazel build //:grpc_testing && install -Dm644 bazel-bin/grpc/testing.pb.zig .zig-cache/generated-interop/grpc/testing.pb.zig"
 
 [tasks.fmt]
 description = "Format Zig sources"
-run = "zig fmt build.zig src examples tests benchmarks"
+run = "zig fmt src examples tests benchmarks"
 
 [tasks.fmt-check]
 description = "Check Zig formatting"

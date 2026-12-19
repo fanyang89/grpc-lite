@@ -10,13 +10,6 @@ import sys
 # Counts are per invocation, not per line. Retire reference and fallback entries
 # at the switch. Keep consumer checks independent of the repository builder.
 GROUPS = {
-    "reference": {
-        "build/check_cache.py": 1,
-        "mise.toml": 17,
-        ".mise/tasks/check": 16,
-        ".github/workflows/ci.yml": 10,
-        ".github/workflows/dependencies.yml": 1,
-    },
     "fallback": {
         ".mise/tasks/bench": 1,
         ".mise/tasks/bench-client": 1,
@@ -35,6 +28,9 @@ GROUPS = {
         "tools/transpile_c.sh": 1,
     },
     "consumer": {
+        "build/check_cache.py": 1,
+        ".github/workflows/ci.yml": 1,
+        ".github/workflows/dependencies.yml": 1,
         "tests/consumer/run_raw.sh": 7,
         "tests/consumer/run_typed_async.sh": 1,
         "build/check_checkout.sh": 5,

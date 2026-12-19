@@ -1,4 +1,4 @@
-"""Exercise a Git archive over loopback HTTP before switching the root files."""
+"""Exercise the committed Zig package over loopback HTTP."""
 
 import argparse
 import http.server
@@ -41,12 +41,16 @@ def archive_head(work, package, worktree):
             # Local pre-commit rehearsal only. CI always uses the committed tree.
             git("add", "--", *sorted(required - {"build.zig", "build.zig.zon"}))
         for name in ("build.zig", "build.zig.zon"):
-            blob = git(
-                "hash-object", "-w", "--stdin", data=source.extractfile(name).read()
-            )
+            data = source.extractfile(name).read()
+            if not worktree:
+                if subprocess.check_output(["git", "show", f"HEAD:{name}"]) != data:
+                    raise SystemExit(f"committed {name} differs from the Bazel export")
+                continue
+            blob = git("hash-object", "-w", "--stdin", data=data)
             git("update-index", "--cacheinfo", f"100644,{blob},{name}")
     archive = work / "grpc-lite.tar.gz"
-    git("archive", "--prefix=grpc-lite/", f"--output={archive}", git("write-tree"))
+    tree = git("write-tree") if worktree else "HEAD"
+    git("archive", "--prefix=grpc-lite/", f"--output={archive}", tree)
     with tarfile.open(archive) as result:
         missing = required - {
             m.name.removeprefix("grpc-lite/") for m in result if m.isfile()

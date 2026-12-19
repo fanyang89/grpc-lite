@@ -1,10 +1,9 @@
 # Bazel build and verification
 
-The root Bazel workspace builds the runtime directly. The existing checkout
-`zig build` steps and release workflow remain the reference during the
-[migration](bazel-migration.md). See the [caller inventory](bazel-baseline.md)
-before changing a default. No Bazel installation is needed by applications
-using the exported Zig source archive.
+Mise and Required CI build the runtime with Bazel. The generated root
+`build.zig` and `build.zig.zon` support both checkout builds and standalone
+Zig consumers without Bazel. See the [migration plan](bazel-migration.md)
+and [pre-switch inventory](bazel-baseline.md).
 
 ## Local build
 
@@ -34,19 +33,17 @@ The staged headers can be symlinks; use `cp -RL` to copy the package.
 adds the zio suites. Add `--nocache_test_results` to execute every test.
 Use `--define=optimize=ReleaseFast` for a benchmark build.
 
-`GRPC_LITE_BUILD_SYSTEM=bazel` selects the parallel path in the benchmark,
+Mise sets `GRPC_LITE_BUILD_SYSTEM=bazel` for the benchmark,
 profiling, coverage, ABI, C++ consumer, official peer, grpcurl and generated-C
-scripts. Regular `mise run build`, `mise run test` and `mise run check`
-still exercise the reference graph.
+scripts. Set the same variable when invoking those scripts outside mise.
 
 Run `python3 build/check_callers.py` to check the literal project build
-inventory. The pre-switch tree contains 79 invocations in 25 files:
+inventory. The switched tree contains 37 invocations in 23 files:
 
 | Group | Calls | Disposition |
 | --- | ---: | --- |
-| Reference | 45 | `mise.toml` (17), `.mise/tasks/check` (16), Required CI (10), offline dependency validation (1) and the SDK timing reference (1). Switch repository tasks together at P5, retaining independent Zig package validation. |
 | Fallback | 19 | Fifteen scripts select Bazel with `GRPC_LITE_BUILD_SYSTEM=bazel`. This includes nested task interop, C++ schema staging, soak, HTTP/2, ABI, profiling, benchmark, coverage and transpilation commands. |
-| Consumer | 15 | Keep the eight external application calls and the seven checkout, matrix and graph checks on Zig. The checkout comparison needs a fixed reference when P5 replaces the root files. |
+| Consumer | 18 | Eight external application calls, seven checkout, matrix and graph checks, SDK timing, system protoc and offline package validation. Checkout comparison uses the original build script from `5855b9f` on current exported sources. Fetch history before running it. |
 
 The inventory scans tracked and unignored files, including shell command
 substitutions and argument lists. It excludes Markdown, vendored sources,
@@ -84,7 +81,7 @@ mise exec -- bash build/check_offline.sh
 ```
 
 The cache check creates a new snapshot and output base per round. It
-compares the raw Debug C SDK (`//sdk:c`) with the optional pre-switch
+compares the raw Debug C SDK (`//sdk:c`) with the optional Zig checkout
 reference (`zig build install-c-sdk -Dprotobuf=false`). Both start with
 prepared dependency archives. The three-round default records elapsed
 wall time, build-event action cache hits and misses, and the executed
@@ -144,15 +141,15 @@ four configurations, runs the exported checkout's tests with zio, compares
 installed paths and symlinks, checks headers, CMake files and schemas byte
 for byte, and exercises C output. The program and SDK test definitions in
 [targets.bzl](../build/defs/targets.bzl) feed both builds.
-`//export:check_tracked` is reserved for the root switch. Keep the current
-entry points as the reference until the migration gates pass.
+`//export:check_tracked` checks both generated root files in Required CI.
 
-`check_git_archive.py` uses a private Git index and object directory. It
-substitutes the two generated entry points in the HEAD tree, checks for
+`check_git_archive.py` checks both committed entry points against the export,
+archives HEAD directly, checks for
 missing exported files, and serves `git archive` on loopback. Each consumer
 fetches the archive over HTTP into a fresh cache. The expected hash comes
 from a separate local fetch. For an uncommitted migration, `--worktree`
-also includes local package inputs. CI uses the stricter HEAD check. Neither
+uses a private index and object directory to include local package inputs
+and generated entry points. CI uses the stricter HEAD check. Neither
 mode publishes a commit or tests the public release URL.
 
 The configuration jobs test both native runners. The runtime group covers
@@ -174,11 +171,9 @@ the reproducibility check uses two separate Bazel output bases. The offline
 CMake consumer needs the existing Docker or isolated-runner setup. A dirty
 manifest is suitable only for local validation.
 
-The separate [Bazel workflow](../.github/workflows/bazel.yml) leaves the
-existing Required job intact. The switch still requires both native runners,
-the remaining configuration and peer comparisons, clean release rehearsal,
-and the original pre-push checks. Keep the reference jobs until those
-checks pass; the standalone probe can be removed after a release cycle.
+The separate [Bazel workflow](../.github/workflows/bazel.yml) retains the
+checkout comparison, cache and offline checks. Keep the standalone probe
+until one validated release cycle completes.
 
 ## Local evidence, 2026-12-19
 

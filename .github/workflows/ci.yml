@@ -16,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  GRPC_LITE_BUILD_SYSTEM: bazel
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
@@ -90,28 +93,30 @@ jobs:
         uses: ./.github/actions/dependencies
 
       - name: Build
-        run: zig build -Doptimize=${{ matrix.optimize }}
+        run: bazel build --define=optimize=${{ matrix.optimize }} //:programs //sdk:cpp //dist:zig_source
 
       - name: Test
-        run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
+        run: |
+          python3 build/check_callers.py
+          bazel test --nocache_test_results --define=optimize=${{ matrix.optimize }} //:core //:consumers //export:check //export:check_tracked
 
       - name: Test automatic fallback without io_uring
         if: matrix.optimize == 'Debug'
         run: |
           strace -f -qq -o "$RUNNER_TEMP/grpc-fallback.trace" -e trace=io_uring_setup,epoll_create1 \
-            -e inject=io_uring_setup:error=EPERM timeout 30 zig-out/bin/grpc-lite-streaming-lifecycle normal
+            -e inject=io_uring_setup:error=EPERM timeout 30 bazel-bin/grpc-lite-streaming-lifecycle normal
           grep -q 'INJECTED' "$RUNNER_TEMP/grpc-fallback.trace"
           grep -q 'epoll_create1(' "$RUNNER_TEMP/grpc-fallback.trace"
 
       - name: Test Linux epoll transport
         if: matrix.optimize == 'Debug'
-        run: zig build test -Dio_uring=false --summary all --test-timeout 30s
+        run: bazel test --nocache_test_results --config=epoll --test_timeout=30 //:core
 
       - name: Test task-friendly clients and servers with zio
-        run: zig build test-async -Dzio=true -Doptimize=${{ matrix.optimize }} --summary all --test-timeout 30s
+        run: bazel test --nocache_test_results --define=optimize=${{ matrix.optimize }} --test_timeout=30 //:async
 
       - name: Run typed task RPC example
-        run: zig build run-zio-typed -Dzio=true -Doptimize=${{ matrix.optimize }}
+        run: bazel run --define=optimize=${{ matrix.optimize }} //:typed_consumer
 
       - name: Check released C ABI baseline and old-header consumer
         if: matrix.optimize == 'ReleaseSafe'
@@ -150,6 +155,11 @@ jobs:
             protobuf-compiler \
             libprotobuf-dev
       - name: Generate Zig and C++ bindings with the installed protoc
+        run: |
+          mise run gen-proto
+          mise run gen-interop-proto
+          mise run gen-grpcpp
+      - name: Verify generated Zig package uses the system protoc
         run: |
           packages=".zig-cache/system-protoc-packages"
           zig build --pkg-dir "$packages" gen-proto gen-interop-proto gen-grpcpp
@@ -280,16 +290,16 @@ jobs:
           series: ${{ matrix.series }}
 
       - name: Run TLS tests
-        run: zig build test -Dtls-backend=${{ matrix.backend }} --summary all
+        run: bazel test --nocache_test_results --config=${{ matrix.backend }} //:core
 
       - name: Run ReleaseSafe TLS tests
-        run: zig build test -Dtls-backend=${{ matrix.backend }} -Doptimize=ReleaseSafe --summary all
+        run: bazel test --nocache_test_results --config=${{ matrix.backend }} --config=safe //:core
 
       - name: Run TLS ThreadSanitizer tests
-        run: TSAN_OPTIONS="halt_on_error=1:exitcode=66:suppressions=$PWD/tools/tsan.supp" zig build test -Dtls-backend=${{ matrix.backend }} -Doptimize=ReleaseSafe -Dsanitize-thread=true -Dsanitize-c=false --summary all --test-timeout 30s
+        run: bazel test --nocache_test_results --config=${{ matrix.backend }} --config=tsan --test_timeout=30 //:core
 
       - name: Run TLS UndefinedBehaviorSanitizer tests
-        run: UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 zig build test -Dtls-backend=${{ matrix.backend }} -Dsanitize-thread=false -Dsanitize-c=true --summary all
+        run: bazel test --nocache_test_results --config=${{ matrix.backend }} --config=ubsan //:core
 
   gperftools:
     needs: dependencies

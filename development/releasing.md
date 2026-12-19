@@ -4,8 +4,10 @@
 
 1. Inspect current upstream history, tags and published releases before selecting a
    version. Source checkout versions and GitHub's Latest release can differ.
-2. Update `build.zig.zon`, `CMakeLists.txt`, and
-   `cmake/grpc_liteConfigVersion.cmake` together. Update concrete release bundle
+2. Update `VERSION` in `build/defs/sources.bzl`, `CMakeLists.txt`, and
+   `cmake/grpc_liteConfigVersion.cmake` together. Regenerate `build.zig` and
+   `build.zig.zon` with `mise exec -- bazel run //export:update -- --replace-root`.
+   Update concrete release bundle
    examples in `README.md` and `docs/`. Do not change dependency versions incidentally.
 3. Run `mise run check-release-version`, `mise run test-release-version`, and
    `mise run check-release-version --tag "$candidate_tag"` for the approved candidate.
