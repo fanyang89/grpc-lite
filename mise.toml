@@ -2,6 +2,7 @@
 ZIG_GLOBAL_CACHE_DIR = "{{ config_root }}/.zig-cache/dependencies"
 
 [tools]
+bazel = "9.3.3"
 zig = "0.17.0"
 cmake = "4.3.4"
 ninja = "1.13.2"
@@ -34,6 +35,14 @@ run = "npm --prefix website run typecheck && npm --prefix website run build"
 [tasks.build]
 description = "Build grpc-lite"
 run = "zig build"
+
+[tasks.bazel-build]
+description = "Build the SDK, peer programs and Zig package with Bazel"
+run = "bazel build //:programs //sdk:cpp //dist:zig_source"
+
+[tasks.bazel-test]
+description = "Run the Bazel migration comparison suites"
+run = "bazel test //:core //:async //:consumers //export:check"
 
 [tasks.build-release-safe]
 description = "Build grpc-lite with ReleaseSafe optimization"

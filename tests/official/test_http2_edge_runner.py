@@ -32,6 +32,10 @@ class Http2EdgeRunnerTest(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.write_executable(self.bin / "zig", "#!/bin/bash\nexit 0\n")
+        self.write_executable(
+            self.bin / "bazel",
+            '#!/bin/bash\n[[ $* == "build //:grpc-lite-interop-client" ]]\n',
+        )
         self.write_executable(self.bin / "sleep", "#!/bin/bash\n/bin/sleep 0.001\n")
         self.write_executable(
             self.bin / "docker",
@@ -66,7 +70,12 @@ case "$command" in
 esac
 """,
         )
-        client = self.root / "zig-out/bin/grpc-lite-interop-client"
+        output = (
+            "bazel-bin"
+            if os.getenv("GRPC_LITE_BUILD_SYSTEM") == "bazel"
+            else "zig-out/bin"
+        )
+        client = self.root / output / "grpc-lite-interop-client"
         client.parent.mkdir(parents=True)
         self.write_executable(
             client,

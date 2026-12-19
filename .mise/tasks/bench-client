@@ -26,7 +26,13 @@
 set -euo pipefail
 
 project_root=$(git rev-parse --show-toplevel)
-zig build -Doptimize=ReleaseFast
+bin="$project_root/zig-out/bin"
+if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+  bazel build --define=optimize=ReleaseFast //:grpc-lite-benchmark-client
+  bin="$project_root/bazel-bin"
+else
+  zig build -Doptimize=ReleaseFast
+fi
 args=(
   --host="${usage_host}"
   --port="${usage_port}"
@@ -51,4 +57,4 @@ fi
 if [[ "${usage_compact:-false}" == "true" ]]; then
   args+=(--compact)
 fi
-"$project_root/zig-out/bin/grpc-lite-benchmark-client" "${args[@]}"
+"$bin/grpc-lite-benchmark-client" "${args[@]}"

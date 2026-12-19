@@ -1,0 +1,7 @@
+.zig-cache
+zig-pkg
+zig-out
+website
+development/bazel-probe
+transpiled
+third_party

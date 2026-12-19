@@ -86,12 +86,18 @@ run_soak() {
   {
     bash tests/official/run_streaming_soak_test.sh
     python3 -B -m unittest discover -s tests/official -p 'test_streaming_soak_resources.py'
-    zig build streaming-soak-peer -Doptimize=ReleaseSafe
+    bin="$project_root/zig-out/bin"
+    if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+      bazel build --config=safe //:grpc-lite-interop-server
+      bin="$project_root/bazel-bin"
+    else
+      zig build streaming-soak-peer -Doptimize=ReleaseSafe
+    fi
     cd tests/official
     go test -mod=readonly ./streaming_soak
     go build -mod=readonly -o "$work_dir/streaming-soak-client" ./streaming_soak
   } >"$work_dir/build.log" 2>&1
-  "$project_root/zig-out/bin/grpc-lite-interop-server" --port=0 --use_tls=false --streaming_soak \
+  "$bin/grpc-lite-interop-server" --port=0 --use_tls=false --streaming_soak \
     >"$work_dir/server.log" 2>&1 &
   peer_pid=$!
   local port='' ready=false

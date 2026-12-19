@@ -44,9 +44,16 @@ flatten_member() {
 }
 
 for archive in "$input" "$@"; do
+    # A process substitution hides ar's exit status and can silently drop
+    # the runtime when a compiler emits a shared object in place of an archive.
+    members=$("$zig" ar t "$archive")
+    if [[ -z $members ]]; then
+        echo "Empty static library: $archive" >&2
+        exit 1
+    fi
     while IFS= read -r member; do
         flatten_member "$archive" "$member"
-    done < <("$zig" ar t "$archive")
+    done <<<"$members"
 done
 
 "$zig" ar rcs "$output" "$work_dir"/object-*.o

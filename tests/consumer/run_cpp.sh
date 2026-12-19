@@ -2,7 +2,9 @@
 set -euo pipefail
 
 project_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/grpc-lite-cpp-consumer.XXXXXX")
+temp_root=${TMPDIR:-"$project_root/.zig-cache"}
+mkdir -p "$temp_root"
+work_dir=$(mktemp -d "$temp_root/grpc-lite-cpp-consumer.XXXXXX")
 package_source="$work_dir/package"
 consumer_source="$work_dir/consumer"
 stage="$work_dir/stage"
@@ -48,12 +50,18 @@ done < <(git -C "$project_root" ls-files --others --exclude-standard -z)
 cp -R "$package_source/examples/cpp/." "$consumer_source/"
 cp -R "$package_source/tests/consumer/cpp" "$work_dir/public-cpp"
 
-(
-    cd "$package_source"
-    zig build -Dprotobuf=true -Doptimize=ReleaseSafe --prefix "$stage"
-    zig build -Dprotobuf=false -Doptimize=ReleaseSafe \
-        install-cpp-e2e-server --prefix "$stage"
-)
+if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+    (cd "$project_root" && bazel build --config=safe //sdk:cpp //:grpc-lite-cpp-e2e-server)
+    cp -RL "$project_root/bazel-bin/sdk" "$stage"
+    cp "$project_root/bazel-bin/grpc-lite-cpp-e2e-server" "$stage/bin/"
+else
+    (
+        cd "$package_source"
+        zig build -Dprotobuf=true -Doptimize=ReleaseSafe --prefix "$stage"
+        zig build -Dprotobuf=false -Doptimize=ReleaseSafe \
+            install-cpp-e2e-server --prefix "$stage"
+    )
+fi
 cmake \
     -S "$consumer_source" \
     -B "$work_dir/build" \

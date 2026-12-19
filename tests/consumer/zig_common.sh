@@ -57,32 +57,38 @@ prefetch_zigfetch_url_package() {
         --output "$global_cache/p/$expected_hash.tar.gz" "$url"
 }
 
+package_pin() {
+    local manifest="$package_source/build.zig.zon" parent_hash
+    if [[ -n ${3:-} ]]; then
+        parent_hash=$(package_pin "$3" hash)
+        manifest="$global_cache/p/$parent_hash/build.zig.zon"
+    fi
+    python3 -B "$project_root/tests/consumer/manifest_pin.py" "$manifest" "$1" "$2"
+}
+
+prefetch_package() {
+    local name=$1 url hash
+    url=$(package_pin "$name" url "${2:-}")
+    hash=$(package_pin "$name" hash "${2:-}")
+    # Use GitHub's archive origin for transitive tarballs, as in prepare_dependencies.py.
+    if [[ $url =~ ^https://github\.com/([^/]+/[^/]+)/archive/(.+)\.tar\.gz$ ]]; then
+        url="https://codeload.github.com/${BASH_REMATCH[1]}/tar.gz/${BASH_REMATCH[2]}"
+    fi
+    case "$name" in
+        cpucycles|mbedtls) prefetch_zigfetch_url_package "$url" "$hash" "$name.tar.gz" ;;
+        *) prefetch_url_package "$url" "$hash" "$name.tar.gz" ;;
+    esac
+}
+
 prefetch_native_packages() {
-    prefetch_url_package \
-        'https://codeload.github.com/nghttp2/nghttp2/tar.gz/68cb6900fde14c77f0cd7add0e094a862960eb99' \
-        'N-V-__8AAPOqVwAHvwAVJJjhhX72DyDtjWw--9WUZf3-uKRX' \
-        'nghttp2.tar.gz'
-    prefetch_url_package \
-        'https://codeload.github.com/c-ares/c-ares/tar.gz/refs/tags/v1.34.8' \
-        'N-V-__8AAC2bMACCSbPXjtm12IrwNq-6EO8zPfR2QQy9a53e' \
-        'cares.tar.gz'
-    prefetch_zigfetch_url_package \
-        'https://github.com/fanyang89/libcpucycles-mirror/releases/download/v20260625/libcpucycles-20260625.tar.gz' \
-        'N-V-__8AAHSUBAA_Vn8NXM2L9F21QFvrTIxbH9yvxs5cO-lY' \
-        'cpucycles.tar.gz'
-    prefetch_url_package \
-        'https://codeload.github.com/wyzdwdz/nanozlog/tar.gz/a1ad3d52aec355c2dba7568fe18ec440937d4f81' \
-        'nanozlog-0.1.0-5UtdH6f6AAACQMkivAT4xIQtfBDFG3JACCJRpnY5Up3P' \
-        'nanozlog.tar.gz'
-    prefetch_url_package \
-        'https://codeload.github.com/rockorager/zeit/tar.gz/refs/tags/v0.10.0' \
-        'zeit-0.10.0-5I6bkxS-AgAaI3lI3RsXsWnPw7sMCqJKoFnSB8_QRAoo' \
-        'zeit.tar.gz'
+    prefetch_package nghttp2
+    prefetch_package cares
+    prefetch_package cpucycles
+    prefetch_package nanozlog
+    prefetch_package zeit nanozlog
 }
 
 package_worktree() {
-    package_source="$work_dir/package"
-    mkdir -p "$package_source"
     git -C "$project_root" archive HEAD | tar -x -C "$package_source"
     git -C "$project_root" diff --binary HEAD >"$work_dir/worktree.patch"
     if [[ -s "$work_dir/worktree.patch" ]]; then
@@ -93,5 +99,33 @@ package_worktree() {
         cp -a "$project_root/$path" "$package_source/$path"
     done < <(git -C "$project_root" ls-files --others --exclude-standard -z)
     tar -czf "$archive" -C "$package_source" .
-    package_hash=$(ZIG_GLOBAL_CACHE_DIR="$global_cache" zig fetch "$archive")
+}
+
+prepare_package() {
+    package_source="$work_dir/package"
+    mkdir -p "$package_source"
+    if [[ -n ${GRPC_LITE_ZIG_ARCHIVE:-} ]]; then
+        # Keep the exact archive bytes for Zig. Inspect a separate extraction
+        # for the manifest, tutorial and consumer sources.
+        cp -- "$GRPC_LITE_ZIG_ARCHIVE" "$archive"
+        tar -xzf "$archive" -C "$package_source"
+        if [[ ! -f "$package_source/build.zig.zon" ]]; then
+            local roots=("$package_source"/*/build.zig.zon)
+            if [[ ${#roots[@]} != 1 || ! -f ${roots[0]} ]]; then
+                echo 'expected a Zig package at the archive root or one level below' >&2
+                exit 1
+            fi
+            package_source=${roots[0]%/*}
+        fi
+    else
+        package_worktree
+    fi
+    package_url=${GRPC_LITE_ZIG_URL:-"file://$archive"}
+    if [[ -n ${GRPC_LITE_ZIG_URL:-} ]]; then
+        # Resolve the local reference separately so the consumer must fetch
+        # the URL with an empty cache and validate it against the archive.
+        package_hash=$(ZIG_GLOBAL_CACHE_DIR="$work_dir/reference-cache" zig fetch "$archive")
+    else
+        package_hash=$(ZIG_GLOBAL_CACHE_DIR="$global_cache" zig fetch "$archive")
+    fi
 }

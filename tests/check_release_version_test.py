@@ -21,6 +21,7 @@ class CheckReleaseVersionTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         for name in (
+            "build/defs/sources.bzl",
             "build.zig.zon",
             "CMakeLists.txt",
             "cmake/grpc_liteConfigVersion.cmake",
@@ -64,6 +65,7 @@ class CheckReleaseVersionTest(unittest.TestCase):
 
     def test_coordinated_candidate_version_update(self):
         for name in (
+            "build/defs/sources.bzl",
             "build.zig.zon",
             "CMakeLists.txt",
             "cmake/grpc_liteConfigVersion.cmake",
@@ -80,6 +82,7 @@ class CheckReleaseVersionTest(unittest.TestCase):
 
     def test_each_metadata_mismatch(self):
         for name in (
+            "build/defs/sources.bzl",
             "build.zig.zon",
             "CMakeLists.txt",
             "cmake/grpc_liteConfigVersion.cmake",

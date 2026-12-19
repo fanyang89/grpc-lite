@@ -56,8 +56,7 @@ read_peer_port() {
 
 wait_for_peer() {
   local port
-  local attempt
-  for attempt in {1..100}; do
+  for _ in {1..100}; do
     if ! kill -0 "$peer_pid" 2>/dev/null; then
       printf 'peer exited before accepting TLS connections\n' >&2
       cat "$peer_log" >&2
@@ -104,7 +103,16 @@ main() {
     modes=(true)
   fi
   mkdir -p "$work_dir"
-  if [[ "$server_mode" == task ]]; then
+  local bin="$project_root/zig-out/bin"
+  if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+    local opts=()
+    if [[ ${modes[0]} == true ]]; then opts+=(--config=openssl); fi
+    # Keep the binaries stable if a cleartext run starts during peer setup.
+    (cd "$project_root" && bazel build "${opts[@]}" \
+      --platform_suffix=-tls-interop --symlink_prefix="$work_dir/bazel-tls-" \
+      "//:$server_binary" "//:$client_binary")
+    bin="$work_dir/bazel-tls-bin"
+  elif [[ "$server_mode" == task ]]; then
     (cd "$project_root" && zig build task-interop-server task-interop-client -Dzio=true -Dtls=true)
   else
     (cd "$project_root" && zig build -Dtls="${modes[0]}")
@@ -118,7 +126,7 @@ main() {
     if [[ "$server_mode" == callback ]]; then host_args=(--host="$peer_host"); fi
     for tls_mode in "${modes[@]}"; do
       peer_log="$work_dir/grpc-lite-tls-server.log"
-      "$project_root/zig-out/bin/$server_binary" \
+      "$bin/$server_binary" \
         --port="$zig_server_port" \
         "${host_args[@]}" \
         --use_tls="$tls_mode" \
@@ -149,7 +157,7 @@ main() {
       wait_for_peer
       for test_case in "${client_cases[@]}"; do
         run_case "grpc-lite client -> grpc-go server ($peer_host TLS=$tls_mode)" "$test_case" \
-          "$project_root/zig-out/bin/$client_binary" \
+          "$bin/$client_binary" \
           --server_host="$peer_host" \
           --server_port="$peer_port" \
           --test_case="$test_case" \
@@ -166,7 +174,7 @@ main() {
   mtls="$project_root/src/testdata/mtls"
   (cd "$project_root/tests/official" && go build -mod=readonly -o "$work_dir/mtls-peer" ./mtls_peer)
   peer_log="$work_dir/grpc-lite-mtls-server.log"
-  "$project_root/zig-out/bin/$server_binary" \
+  "$bin/$server_binary" \
     --port="${ZIG_TLS_SERVER_PORT:-0}" --use_tls=true \
     --tls_cert_file="$certificate" --tls_key_file="$private_key" \
     --client_ca_file="$mtls/ca.pem" >"$peer_log" 2>&1 &
@@ -197,7 +205,7 @@ main() {
   go_server_port=$peer_port
   for test_case in "${client_cases[@]}"; do
     run_case "$peer_description mTLS client -> grpc-go server" "$test_case" \
-      "$project_root/zig-out/bin/$client_binary" \
+      "$bin/$client_binary" \
       --server_host=127.0.0.1 --server_port="$go_server_port" \
       --test_case="$test_case" --use_tls=true --ca_file="$certificate" \
       --tls_cert_file="$mtls/client.pem" --tls_key_file="$mtls/client-key.pem"

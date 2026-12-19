@@ -28,7 +28,22 @@ else
 fi
 
 rm -rf "$output_dir"
-zig build coverage-bin
+if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+    # Use Zig's glibc baseline even if the host is newer than the kcov image.
+    bazel build --define=portable_glibc=true //:coverage_bin
+    test_binary="$project_root/.zig-cache/coverage/grpc-lite-tests"
+    install -Dm755 bazel-bin/coverage_bin "$test_binary"
+    # The sandbox recorded in DWARF is gone by the time kcov runs.
+    compiled_src=$(readelf --debug-dump=info "$test_binary" |
+        awk '/DW_AT_comp_dir/ && /\/execroot\/_main\/src$/ && !found {print $NF; found=1}')
+    if [[ -z $compiled_src ]]; then
+        echo "Missing Bazel source directory in coverage debug info" >&2
+        exit 1
+    fi
+    kcov+=("--replace-src-path=$compiled_src:$project_root/src")
+else
+    zig build coverage-bin
+fi
 "${kcov[@]}" \
     --include-path="$project_root/src" \
     --exclude-pattern="/.zig-cache/,/zig-pkg/,/third_party/" \

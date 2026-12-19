@@ -1,0 +1,41 @@
+const std = @import("std");
+pub const protobuf_codegen = @import("tools/protobuf_codegen.zig");
+
+pub fn createProtocStep(
+    dependency: *std.Build.Dependency,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    options: protobuf_codegen.RunProtocStep.Options,
+) ?*protobuf_codegen.RunProtocStep {
+    const dep = dependency.builder.lazyDependency("protobuf", .{
+        .target = target,
+        .optimize = optimize,
+    }) orelse return null;
+    return protobuf_codegen.RunProtocStep.create(dep.builder, target, options);
+}
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const typed = b.option(bool, "protobuf", "Enable typed adapters") orelse false;
+    inline for (.{ "tls", "gperftools", "sanitize-thread", "sanitize-c" }) |flag| {
+        if (b.option(bool, flag, "Unsupported by the cleartext probe") orelse false)
+            @panic("Unsupported probe option: " ++ flag);
+    }
+    _ = b.option([]const u8, "tls-backend", "Unused when TLS is disabled");
+    if (target.result.cpu.arch != .x86_64 or target.result.os.tag != .linux or optimize != .debug)
+        @panic("The probe requires Linux x86_64 Debug");
+    const args = .{ .target = target, .optimize = optimize };
+    const xev = b.dependency("libxev", args).module("xev");
+    const nanozlog = b.dependency("nanozlog", args).module("nanozlog");
+    const grpc_lite_options = b.createModule(.{ .root_source_file = b.path("grpc_options.zig") });
+    @BASE@
+    @import("native.zig").attach(b, grpc_lite, target, optimize, "_bindings");
+    @LINKS@
+    if (typed) {
+        const dep = b.lazyDependency("protobuf", args) orelse return;
+        const protobuf = dep.module("protobuf");
+        b.modules.put(b.graph.arena, b.dupe("grpc_lite_protobuf_runtime"), protobuf) catch @panic("OOM");
+        @TYPED@
+    }
+}

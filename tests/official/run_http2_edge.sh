@@ -58,7 +58,13 @@ trap 'exit 143' TERM
 mkdir -p "$work_dir"
 
 printf '%s\n' 'Building grpc-lite HTTP/2 edge-case client...'
-(cd "$project_root" && zig build)
+bin="$project_root/zig-out/bin"
+if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+  (cd "$project_root" && bazel build //:grpc-lite-interop-client)
+  bin="$project_root/bazel-bin"
+else
+  (cd "$project_root" && zig build)
+fi
 
 printf '%s\n' 'Building vendored official gRPC HTTP/2 edge-case server...'
 image_id=$(docker build --quiet --file "$dockerfile" --tag "$image" "$project_root")
@@ -112,7 +118,7 @@ for index in "${!cases[@]}"; do
   fi
   port=${BASH_REMATCH[1]}
   printf '[ RUN  ] %-26s official HTTP/2 edge-case server\n' "$test_case"
-  if "$project_root/zig-out/bin/grpc-lite-interop-client" \
+  if "$bin/grpc-lite-interop-client" \
     --server_host=127.0.0.1 \
     --server_port="$port" \
     --test_case="$test_case" \

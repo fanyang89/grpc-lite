@@ -58,6 +58,7 @@
         "tools",
         "vendor",
         "examples",
+        "benchmarks",
         "tests",
         "proto",
         "LICENSE",

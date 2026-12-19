@@ -58,7 +58,8 @@ def dependencies(manifest):
         raise ValueError(f"unclosed dependencies in {manifest}")
     body = text[start.end() : end]
     entry = re.compile(
-        r'\s*\.(?:@"(?:\\.|[^"\\])*"|\w+)\s*=\s*\.\{([^{}]*)\}\s*,?', re.S
+        r'\s*\.(?P<name>@"(?:\\.|[^"\\])*"|\w+)\s*=\s*\.\{(?P<fields>[^{}]*)\}\s*,?',
+        re.S,
     )
     field = re.compile(r'\s*\.(\w+)\s*=\s*("(?:\\.|[^"\\])*"|true|false)\s*,?')
     result, pos = [], 0
@@ -69,8 +70,8 @@ def dependencies(manifest):
                 f"unsupported dependency syntax in {manifest}: {body[pos : pos + 100]}"
             )
         values, offset = {}, 0
-        while match[1][offset:].strip():
-            item = field.match(match[1], offset)
+        while match["fields"][offset:].strip():
+            item = field.match(match["fields"], offset)
             if item is None or item[1] in values:
                 raise ValueError(f"unsupported dependency fields in {manifest}")
             values[item[1]] = json.loads(item[2])
@@ -79,6 +80,8 @@ def dependencies(manifest):
             raise ValueError(f"unknown dependency fields in {manifest}")
         if "path" not in values and not {"url", "hash"} <= values.keys():
             raise ValueError(f"unpinned dependency in {manifest}")
+        key = match["name"]
+        values["name"] = json.loads(key[1:]) if key.startswith("@") else key
         result.append(values)
         pos = match.end()
     return result

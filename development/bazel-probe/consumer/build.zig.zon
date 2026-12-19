@@ -1,0 +1,8 @@
+.{
+    .name = .consumer,
+    .version = "0.0.1",
+    .minimum_zig_version = "0.17.0",
+    .fingerprint = 0x705b3727a72fac61,
+    .paths = .{""},
+    .dependencies = .{ .cares_probe = .{ .path = "../package" } },
+}

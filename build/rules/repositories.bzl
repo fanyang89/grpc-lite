@@ -1,0 +1,82 @@
+"""Acquisition happens before analysis, never in compiler actions."""
+
+load("//:build/defs/sources.bzl", "SOURCES", "ZIG_VERSION")
+
+def _download(ctx):
+    record = ctx.attr
+    if record.optional and ctx.getenv("GRPC_LITE_BAZEL_RAW_ONLY") == "1":
+        fail("raw build requested optional package " + record.url)
+    cache = ctx.getenv("GRPC_LITE_DEPENDENCY_CACHE")
+    directory = ctx.path(cache) if cache and cache.startswith("/") else ctx.workspace_root.get_child(cache or ".zig-cache/dependencies")
+    local = directory.get_child(record.zig_hash + ".tar.gz")
+    url = "file://" + str(local) if local.exists else record.url
+    ctx.download(url, "source.tar.gz", sha256 = record.sha256, canonical_id = record.url)
+    ctx.file("BUILD.bazel", 'exports_files(["source.tar.gz"])\n')
+
+_archive = repository_rule(
+    implementation = _download,
+    attrs = {
+        "url": attr.string(mandatory = True),
+        "zig_hash": attr.string(mandatory = True),
+        "sha256": attr.string(mandatory = True),
+        "optional": attr.bool(),
+    },
+)
+
+def _deps(_ctx):
+    for key, record in SOURCES.items():
+        _archive(
+            name = key + "_src",
+            url = record.url,
+            sha256 = record.sha256,
+            zig_hash = record.zig_hash,
+            optional = record.optional,
+        )
+
+dependencies = module_extension(implementation = _deps)
+
+def _local_tools(ctx):
+    if ctx.os.name != "linux" or ctx.os.arch not in ["amd64", "x86_64", "aarch64", "arm64"]:
+        fail("The Bazel build currently requires Linux x86_64 or ARM64")
+    pins = {}
+    for line in ctx.read(ctx.attr.versions).splitlines():
+        key, _, value = line.partition(" = ")
+        if key in ["zig", "cmake", "ninja"]:
+            pins[key] = value.strip('"')
+    if pins["zig"] != ZIG_VERSION:
+        fail("Update the Zig package minimum and toolchain together")
+    paths = []
+    versions = {}
+    for key in ["zig", "cmake", "ninja", "protoc"]:
+        tool = ctx.which(key)
+        if not tool:
+            if key == "protoc":
+                continue
+            fail("missing %s; run mise install and build with mise exec -- bazel" % key)
+        ctx.watch(tool.realpath)
+        check = ctx.execute([tool, "version" if key == "zig" else "--version"])
+        version = check.stdout.splitlines()[0].split(" ")[-1] if not check.return_code else ""
+        if key in pins and version != pins[key]:
+            fail("%s requires %s, got %s at %s; use mise exec -- bazel" % (key, pins[key], version, tool))
+        versions[key] = version
+        paths.append(str(tool.dirname))
+    ssl = {}
+    pkg_config = ctx.which("pkg-config")
+    if pkg_config:
+        for key, option in [("version", "--modversion"), ("include", "--variable=includedir"), ("lib", "--variable=libdir")]:
+            result = ctx.execute([pkg_config, option, "libssl"], environment = {"PKG_CONFIG_PATH": ctx.getenv("PKG_CONFIG_PATH", "")})
+            if result.return_code == 0:
+                ssl[key] = result.stdout.strip()
+    ctx.file("BUILD.bazel", "")
+    ctx.file("openssl.bzl", "OPENSSL = %r\n" % ssl)
+    ctx.file("tools.bzl", "ARCH = %r\nTOOLS_PATH = %r\nVERSIONS = %r\n" % (
+        "aarch64" if ctx.os.arch in ["aarch64", "arm64"] else "x86_64",
+        ":".join(paths + ["/usr/bin", "/bin"]),
+        versions,
+    ))
+
+local_tools = repository_rule(
+    implementation = _local_tools,
+    configure = True,
+    attrs = {"versions": attr.label(default = "//:mise.toml")},
+)

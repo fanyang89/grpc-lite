@@ -1,4 +1,6 @@
 /.cache/
+/bazel-*
+__pycache__/
 /.idea/
 /.mise.local.toml
 /.opencode/

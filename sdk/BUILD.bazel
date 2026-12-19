@@ -1,0 +1,37 @@
+load("//:build/rules/sdk.bzl", "install_headers")
+
+package(default_visibility = ["//visibility:public"])
+
+genrule(
+    name = "c",
+    srcs = ["//:grpc_static", "//:grpc_shared", "//:include/grpc_lite/grpc_lite.h"],
+    outs = [
+        "lib/libgrpc_lite.a",
+        "lib/libgrpc_lite.so",
+        "lib/libgrpc_lite.so.1",
+        "lib/libgrpc_lite.so.1.0.0",
+        "include/grpc_lite/grpc_lite.h",
+    ],
+    cmd = """
+        cp $(location //:grpc_static) $(@D)/lib/libgrpc_lite.a
+        cp $(location //:grpc_shared) $(@D)/lib/libgrpc_lite.so.1.0.0
+        ln -s libgrpc_lite.so.1.0.0 $(@D)/lib/libgrpc_lite.so.1
+        ln -s libgrpc_lite.so.1 $(@D)/lib/libgrpc_lite.so
+        cp $(location //:include/grpc_lite/grpc_lite.h) $(@D)/include/grpc_lite/
+    """,
+)
+
+install_headers(name = "headers", srcs = ["//:cpp_headers"])
+
+genrule(
+    name = "plugin",
+    srcs = ["//:protoc-gen-grpc_lite_cpp"],
+    outs = ["bin/protoc-gen-grpc_lite_cpp"],
+    cmd = "cp $< $@",
+    executable = True,
+)
+
+filegroup(
+    name = "cpp",
+    srcs = [":c", ":headers", ":plugin"],
+)
