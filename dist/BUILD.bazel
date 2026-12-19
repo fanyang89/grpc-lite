@@ -1,0 +1,16 @@
+load("//:build/rules/dist.bzl", "transpiled_c")
+
+filegroup(
+    name = "zig_source",
+    srcs = ["//:zig_export"],
+    output_group = "archive",
+    visibility = ["//visibility:public"],
+)
+
+transpiled_c(
+    name = "transpiled_c",
+    plugin = "//:plugin_c",
+    runtime = "//:runtime_c",
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+)

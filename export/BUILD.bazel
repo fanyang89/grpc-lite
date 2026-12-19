@@ -1,0 +1,21 @@
+load("//:build/export/export.bzl", "export_test", "export_update")
+
+# At the root switch, replace the staging check with the tracked comparison.
+export_test(
+    name = "check",
+    mode = "check",
+    size = "small",
+)
+
+export_test(
+    name = "check_tracked",
+    mode = "tracked",
+    size = "small",
+    tags = ["manual"],
+    tracked = ["//:zig_export_tracked"],
+)
+
+export_update(
+    name = "update",
+    mode = "update",
+)

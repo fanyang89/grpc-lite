@@ -1,0 +1,43 @@
+const std = @import("std");
+
+const Library = struct {
+    name: []const u8,
+    optional: bool,
+    args: []const []const u8,
+    archive: []const u8,
+    header: []const u8,
+    include: []const u8,
+    generated: []const u8,
+    links: []const []const u8,
+};
+const libraries = [_]Library{ @LIBRARIES@ };
+
+pub fn attach(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, comptime suffix: []const u8) void {
+    const options = b.addOptions();
+    for (libraries) |lib| {
+        if (lib.optional) {
+            const enabled = b.option(bool, lib.name, "Enable optional library") orelse false;
+            options.addOption(bool, lib.name, enabled);
+            if (!enabled) continue;
+        }
+        const source = b.lazyDependency(lib.name, .{}) orelse return;
+        const native = b.addSystemCommand(&.{"bash"});
+        native.addFileArg(b.path("compile.sh"));
+        native.addDirectoryArg(source.path(""));
+        const out = native.addOutputDirectoryArg(lib.name);
+        native.addArg(b.graph.zig_exe);
+        native.addArg(target.query.zigTriple(b.allocator) catch @panic("OOM"));
+        native.addArgs(lib.args);
+        const translate = b.addTranslateC(.{
+            .root_source_file = b.addWriteFiles().add("bindings.h", lib.header),
+            .target = target,
+            .optimize = optimize,
+        });
+        translate.addIncludePath(source.path(lib.include));
+        if (lib.generated.len > 0) translate.addIncludePath(out.path(b, lib.generated));
+        mod.addImport(b.fmt("{s}{s}", .{lib.name, suffix}), translate.createModule());
+        mod.addObjectFile(out.path(b, lib.archive));
+        for (lib.links) |link| mod.linkSystemLibrary(link, .{});
+    }
+    if (suffix.len == 0) mod.addOptions("options", options);
+}

@@ -1,0 +1,47 @@
+load(":export.bzl", "export_package")
+load(":graph.bzl", "codegen", "grpc_consumer", "source_hashes")
+load(":native.bzl", "native_libraries", "probe")
+
+export_package(name = "package")
+
+export_package(
+    name = "grpc_package",
+    entry = "grpc.zig.in",
+    grpc = True,
+)
+
+genrule(
+    name = "grpc_source",
+    srcs = [
+        ":grpc_package",
+        "compile.sh",
+        "tools/protobuf_codegen.zig",
+    ] + glob(["src/**", "vendor/libxev/**"]),
+    outs = ["grpc-lite.tar.gz"],
+    cmd = """
+        mkdir -p grpc-lite/tools
+        install -m 644 $(locations :grpc_package) compile.sh grpc-lite/
+        install -m 644 tools/protobuf_codegen.zig grpc-lite/tools/
+        cp -rL src vendor grpc-lite/
+        zig fmt grpc-lite/*.zig* >/dev/null
+        tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -cf - grpc-lite | gzip -n > $@
+    """,
+)
+
+native_libraries()
+
+source_hashes(name = "pins")
+
+codegen()
+
+grpc_consumer(name = "grpc_raw", typed = False)
+
+grpc_consumer(name = "grpc_typed", typed = True)
+
+probe(name = "plain")
+
+probe(
+    name = "with_tls",
+    enabled = ["mbedtls"],
+)

@@ -86,8 +86,7 @@ trap 'exit 143' TERM
 
 wait_for_peer() {
   local port=$1
-  local attempt
-  for attempt in {1..100}; do
+  for _ in {1..100}; do
     if ! kill -0 "$peer_pid" 2>/dev/null; then
       printf 'peer exited before accepting connections\n' >&2
       printf '%s\n' '--- peer log ---' >&2
@@ -125,7 +124,17 @@ run_case() {
 mkdir -p "$work_dir"
 
 printf '%s\n' 'Building grpc-lite interop binaries...'
-if [[ "$server_mode" == task ]]; then
+bin="$project_root/zig-out/bin"
+prefix="$project_root/zig-out"
+if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+  targets=("//:$server_binary" "//:$client_binary")
+  if [[ $server_mode == callback ]]; then
+    targets+=(//sdk:cpp //:grpc_proto_tree)
+  fi
+  (cd "$project_root" && bazel build "${targets[@]}")
+  bin="$project_root/bazel-bin"
+  prefix="$bin/sdk"
+elif [[ "$server_mode" == task ]]; then
   (cd "$project_root" && zig build task-interop-server task-interop-client -Dzio=true)
 else
   (cd "$project_root" && zig build)
@@ -142,20 +151,25 @@ printf '%s\n' 'Building grpc-go v1.82.1 interop binaries...'
 if [[ "$server_mode" == callback ]]; then
   printf '%s\n' 'Building generated C++ interop binaries...'
   rm -rf "$work_dir/cpp-proto-stage" "$work_dir/cpp-build"
-  (cd "$project_root" && \
-    zig build install-cpp-interop-protos --prefix "$work_dir/cpp-proto-stage")
+  proto_root="$work_dir/cpp-proto-stage/share/grpc-lite/interop-proto"
+  if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+    proto_root="$bin/grpc_proto_tree.src"
+  else
+    (cd "$project_root" && \
+      zig build install-cpp-interop-protos --prefix "$work_dir/cpp-proto-stage")
+  fi
   cmake \
     -S "$project_root/tests/official/cpp" \
     -B "$work_dir/cpp-build" \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_PREFIX_PATH="$project_root/zig-out" \
-    -DGRPC_LITE_INTEROP_PROTO_ROOT="$work_dir/cpp-proto-stage/share/grpc-lite/interop-proto"
+    -DCMAKE_PREFIX_PATH="$prefix" \
+    -DGRPC_LITE_INTEROP_PROTO_ROOT="$proto_root"
   cmake --build "$work_dir/cpp-build"
 fi
 
 peer_log="$work_dir/grpc-lite-server.log"
-"$project_root/zig-out/bin/$server_binary" \
+"$bin/$server_binary" \
   --port="$zig_server_port" --use_tls=false >"$peer_log" 2>&1 &
 peer_pid=$!
 wait_for_peer "$zig_server_port"
@@ -240,7 +254,7 @@ peer_pid=$!
 wait_for_peer "$go_server_port"
 for test_case in "${official_cases[@]}"; do
   run_case "$client_description -> grpc-go server" "$test_case" \
-    "$project_root/zig-out/bin/$client_binary" \
+    "$bin/$client_binary" \
     --server_host=127.0.0.1 \
     --server_port="$go_server_port" \
     --test_case="$test_case" \
@@ -248,7 +262,7 @@ for test_case in "${official_cases[@]}"; do
 done
 for test_case in "${streaming_cases[@]}"; do
   run_case "$client_description -> grpc-go server" "$test_case" \
-    "$project_root/zig-out/bin/$client_binary" \
+    "$bin/$client_binary" \
     --server_host=127.0.0.1 \
     --server_port="$go_server_port" \
     --test_case="$test_case" \
@@ -256,7 +270,7 @@ for test_case in "${streaming_cases[@]}"; do
 done
 for test_case in "${stream_lifecycle_cases[@]}"; do
   run_case "$client_description -> grpc-go server" "$test_case" \
-    "$project_root/zig-out/bin/$client_binary" \
+    "$bin/$client_binary" \
     --server_host=127.0.0.1 \
     --server_port="$go_server_port" \
     --test_case="$test_case" \
@@ -264,7 +278,7 @@ for test_case in "${stream_lifecycle_cases[@]}"; do
 done
 for test_case in "${soak_cases[@]}"; do
   run_case "$client_description -> grpc-go server" "$test_case" \
-    "$project_root/zig-out/bin/$client_binary" \
+    "$bin/$client_binary" \
     --server_host=127.0.0.1 \
     --server_port="$go_server_port" \
     --test_case="$test_case" \
@@ -276,7 +290,7 @@ done
 if [[ "$server_mode" == task ]]; then
   for test_case in half_duplex concurrent_duplex task_cancellation; do
     run_case "$client_description -> grpc-go server" "$test_case" \
-      "$project_root/zig-out/bin/$client_binary" \
+      "$bin/$client_binary" \
       --server_host=127.0.0.1 --server_port="$go_server_port" \
       --test_case="$test_case" --use_tls=false
   done
@@ -298,7 +312,7 @@ peer_pid=$!
 wait_for_peer "$go_server_port"
 for test_case in "${compression_cases[@]}"; do
   run_case "$client_description -> grpc-go gzip server" "$test_case" \
-    "$project_root/zig-out/bin/$client_binary" \
+    "$bin/$client_binary" \
     --server_host=127.0.0.1 \
     --server_port="$go_server_port" \
     --test_case="$test_case" \

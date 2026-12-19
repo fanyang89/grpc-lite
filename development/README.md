@@ -72,6 +72,13 @@ their own lazy dependency resolution, builds, and tests still run independently.
 User guides must explain required contracts without requiring readers to consult an
 investigation. Link to historical evidence only as optional supporting material.
 
+## Bazel migration
+
+- [Bazel build and verification](bazel.md): run the parallel build, export
+  a standalone Zig package and test local release bundles.
+- [Migration design](bazel-migration.md) and [baseline](bazel-baseline.md):
+  build ownership, compatibility, migration gates and rollback.
+
 ## Historical records
 
 - [C/C++ validation](c-cpp-validation.md): ABI baseline and generated-C consumer harness.

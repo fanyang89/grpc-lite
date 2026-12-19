@@ -164,6 +164,20 @@ class ClosureTest(unittest.TestCase):
 
 
 class ManifestTest(unittest.TestCase):
+    def test_consumer_pins_preserve_identifier_and_quoted_names(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            manifest = Path(temporary) / "build.zig.zon"
+            manifest.write_text(
+                '.{ .dependencies = .{ .zio = .{ .url = "https://example.test/zio", '
+                '.hash = "abc" }, .@"protoc-linux-x86_64" = .{ '
+                '.url = "https://example.test/protoc", .hash = "def", '
+                ".lazy = true }, } }"
+            )
+            self.assertEqual(
+                [(d["name"], d["hash"]) for d in deps.dependencies(manifest)],
+                [("zio", "abc"), ("protoc-linux-x86_64", "def")],
+            )
+
     def test_only_lazy_protoc_releases_identify_a_host_platform(self):
         release = "https://github.com/protocolbuffers/protobuf/releases/download/v36.2"
         for host in (

@@ -3,10 +3,14 @@
 set -euo pipefail
 
 project_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/grpc-lite-check-transpiled-c.XXXXXX")
+temp_root=${TMPDIR:-"${XDG_CACHE_HOME:-$HOME/.cache}/grpc-lite"}
+mkdir -p "$temp_root"
+work_dir=$(mktemp -d "$temp_root/grpc-lite-check-transpiled-c.XXXXXX")
 output_dir=${GRPC_LITE_TRANSPILED_C_DIST_DIR:-"$project_root/.zig-cache/transpiled-c-dist"}
 cleanup() {
     local status=$?
+    # Tree artifacts are read-only; leave file modes and symlink targets alone.
+    find "$work_dir" -type d ! -perm -u+w -exec chmod u+w {} +
     rm -rf "$work_dir"
     return "$status"
 }
@@ -55,7 +59,8 @@ fi
 
 rm -rf "$output_dir"
 mkdir -p "$output_dir"
-GRPC_LITE_ZIG_CACHE_DIR="$work_dir/cache-1" \
+GRPC_LITE_BAZEL_OUTPUT_BASE="$work_dir/bazel-1" \
+    GRPC_LITE_ZIG_CACHE_DIR="$work_dir/cache-1" \
     GRPC_LITE_ZIG_GLOBAL_CACHE_DIR="$work_dir/global-cache-1" \
     "$project_root/tools/package_transpiled_c.sh" "$output_dir"
 archive_1=("$output_dir/"*.tar.gz)
@@ -66,7 +71,8 @@ fi
 cp "${archive_1[0]}" "$work_dir/first.tar.gz"
 cp "${archive_1[0]}.sha256" "$work_dir/first.tar.gz.sha256"
 
-GRPC_LITE_ZIG_CACHE_DIR="$work_dir/cache-2" \
+GRPC_LITE_BAZEL_OUTPUT_BASE="$work_dir/bazel-2" \
+    GRPC_LITE_ZIG_CACHE_DIR="$work_dir/cache-2" \
     GRPC_LITE_ZIG_GLOBAL_CACHE_DIR="$work_dir/global-cache-2" \
     "$project_root/tools/package_transpiled_c.sh" "$output_dir"
 archive_2=("$output_dir/"*.tar.gz)

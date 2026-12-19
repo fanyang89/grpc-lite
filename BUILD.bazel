@@ -1,0 +1,92 @@
+load("//:build/defs/features.bzl", "feature_settings")
+load("//:build/defs/modules.bzl", "validate_modules")
+load("//:build/rules/generate.bzl", "generators")
+load("//:build/rules/native.bzl", "native_library")
+load("//:build/defs/native.bzl", "NATIVE")
+load("//:build/export/export.bzl", "zig_export")
+load("//:build/rules/cpp.bzl", "cpp_targets")
+load("//:build/rules/zig.bzl", "zig_targets")
+load("//:build/rules/harness.bzl", "harness_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["mise.toml"])
+
+validate_modules()
+
+feature_settings()
+
+generators()
+
+[native_library(name = key, library = key, tags = ["manual"]) for key in NATIVE.keys() + ["openssl"]]
+
+zig_export(name = "zig_export")
+
+cpp_targets()
+
+zig_targets()
+
+harness_test(
+    name = "lifecycle_test",
+    script = "tests/run_streaming_lifecycle.sh",
+    program = ":grpc-lite-streaming-lifecycle",
+)
+
+harness_test(
+    name = "profile_env_test",
+    script = "tests/run_gperftools_env_test.sh",
+    program = ":gperftools-env-test",
+    profile = True,
+    tags = ["manual"],
+)
+
+exports_files(["include/grpc_lite/grpc_lite.h"])
+
+filegroup(
+    name = "cpp_headers",
+    srcs = glob(["include/**/*.hpp", "include/grpcpp/**", "include/grpc_lite/cpp/**", "cmake/*.cmake"]),
+)
+
+test_suite(
+    name = "core",
+    tests = [
+        ":core_test",
+        ":public_api_test",
+        ":lifecycle_test",
+        ":protobuf_codegen_test",
+        ":protobuf_adapter_test",
+        ":official_proto_test",
+        ":interop_client_test",
+        ":benchmark_client_test",
+        ":benchmark_server_test",
+        ":cpp_tests",
+    ],
+)
+
+test_suite(
+    name = "async",
+    tests = [
+        ":async_server_test",
+        ":async_stream_test",
+        ":async_client_test",
+        ":async_lifecycle_test",
+        ":protobuf_async_client_test",
+    ],
+)
+
+test_suite(name = "consumers", tests = [":raw_consumer", ":typed_consumer"])
+
+filegroup(
+    name = "programs",
+    srcs = [
+        ":grpc-lite-streaming-lifecycle",
+        ":grpc-lite-cpp-e2e-server",
+        ":zio-unary-client",
+        ":zio-stream-client",
+        ":zio-server",
+    ] + [
+        ":grpc-lite-" + kind + "-" + role
+        for kind in ["echo", "benchmark", "interop", "task-interop"]
+        for role in ["client", "server"]
+    ],
+)

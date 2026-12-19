@@ -41,7 +41,7 @@ start_server() {
     args+=(--tls_cert_file="$certificate" --tls_key_file="$private_key")
   fi
 
-  "$project_root/zig-out/bin/grpc-lite-interop-server" "${args[@]}" >"$log_file" 2>&1 &
+  "${bin:-$project_root/zig-out/bin}/grpc-lite-interop-server" "${args[@]}" >"$log_file" 2>&1 &
   server_pid=$!
 
   local attempt
@@ -69,7 +69,13 @@ main() {
   trap 'exit 143' TERM
   bash "$project_root/tests/official/run_http2_test.sh"
   mkdir -p "$work_dir"
-  (cd "$project_root" && zig build -Dtls=true)
+  local bin="$project_root/zig-out/bin"
+  if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+    (cd "$project_root" && bazel build --config=openssl //:grpc-lite-interop-server)
+    bin="$project_root/bazel-bin"
+  else
+    (cd "$project_root" && zig build -Dtls=true)
+  fi
 
   # The pinned official module predates Go's current TLS error text and TLS 1.3
   # CipherSuites behavior. Resolve and validate it before applying narrow patches.

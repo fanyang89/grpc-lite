@@ -42,8 +42,14 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p "$work_dir"
-zig build -Doptimize=ReleaseFast
-"$project_root/zig-out/bin/grpc-lite-benchmark-server" \
+bin="$project_root/zig-out/bin"
+if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+  bazel build --define=optimize=ReleaseFast //:grpc-lite-benchmark-{server,client}
+  bin="$project_root/bazel-bin"
+else
+  zig build -Doptimize=ReleaseFast
+fi
+"$bin/grpc-lite-benchmark-server" \
   --host=127.0.0.1 --port="$requested_port" --reactors="${usage_reactors}" >"$server_log" 2>&1 &
 server_pid=$!
 
@@ -117,4 +123,4 @@ fi
 if [[ "${usage_compact:-false}" == "true" ]]; then
   args+=(--compact)
 fi
-"$project_root/zig-out/bin/grpc-lite-benchmark-client" "${args[@]}"
+"$bin/grpc-lite-benchmark-client" "${args[@]}"

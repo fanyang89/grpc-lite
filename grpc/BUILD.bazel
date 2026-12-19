@@ -1,0 +1,4 @@
+package(default_visibility = ["//visibility:public"])
+
+alias(name = "raw", actual = "//:raw_consumer")
+alias(name = "typed", actual = "//:typed_consumer")

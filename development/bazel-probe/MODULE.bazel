@@ -1,0 +1,11 @@
+module(name = "cares_probe")
+
+source = use_repo_rule("//:source.bzl", "source")
+source(name = "cares_src", library = "cares")
+source(name = "mbedtls_src", library = "mbedtls")
+source(name = "nghttp2_src", library = "nghttp2")
+source(name = "cpucycles_src", library = "cpucycles")
+source(name = "nanozlog_src", library = "nanozlog")
+source(name = "zeit_src", library = "zeit")
+source(name = "protobuf_src", library = "protobuf")
+source(name = "zio_src", library = "zio")

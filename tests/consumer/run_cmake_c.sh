@@ -132,7 +132,8 @@ if [[ ! -f "$archive" || ! -f "$sidecar" ]]; then
     exit 1
 fi
 
-work_dir=$(mktemp -d "${TMPDIR:-/tmp}/grpc-lite-cmake-c-consumer.XXXXXX")
+temp_root=${GRPC_LITE_CMAKE_WORK_ROOT:-${TMPDIR:-/tmp}}
+work_dir=$(mktemp -d "$temp_root/grpc-lite-cmake-c-consumer.XXXXXX")
 cleanup() {
     local status=$?
     if [[ -n ${GRPC_LITE_KEEP_E2E:-} ]]; then

@@ -1,0 +1,19 @@
+module(name = "grpc_lite")
+
+deps = use_extension("//:build/rules/repositories.bzl", "dependencies")
+use_repo(
+    deps,
+    "cares_src",
+    "cpucycles_src",
+    "gperftools_src",
+    "grpc_proto_src",
+    "mbedtls_src",
+    "nanozlog_src",
+    "nghttp2_src",
+    "protobuf_src",
+    "zeit_src",
+    "zio_src",
+)
+
+local_tools = use_repo_rule("//:build/rules/repositories.bzl", "local_tools")
+local_tools(name = "grpc_tools")

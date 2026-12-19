@@ -1,0 +1,13 @@
+# The native toolchain currently uses the local Linux sysroot.
+build --remote_upload_local_results=false
+build --jobs=4
+test --test_output=errors
+build:safe --define=optimize=ReleaseSafe
+build:openssl --define=tls=openssl
+build:mbedtls --define=tls=mbedtls
+build:epoll --define=io_uring=false
+build:tsan --define=tsan=true --config=safe
+test:tsan --test_env=TSAN_OPTIONS=halt_on_error=1:exitcode=66:suppressions=tools/tsan.supp
+build:ubsan --define=ubsan=true
+test:ubsan --test_env=UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+build:profile --define=gperftools=true

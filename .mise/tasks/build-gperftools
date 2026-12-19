@@ -2,5 +2,8 @@
 #MISE description="Build grpc-lite with tcmalloc and gperftools"
 set -euo pipefail
 
+if [[ ${GRPC_LITE_BUILD_SYSTEM:-zig} == bazel ]]; then
+    exec bazel build --config=profile //:programs //sdk:cpp "$@"
+fi
 mise run prepare-gperftools
 zig build -Dgperftools=true "$@"
