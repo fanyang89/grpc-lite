@@ -7,8 +7,8 @@ def _tree(ctx):
     tree = ctx.actions.declare_directory(ctx.label.name + ".src")
     ctx.actions.run(
         executable = ctx.executable._driver,
-        arguments = ["unpack", tree.path, ctx.file.source.path, ctx.attr.digest],
-        inputs = [ctx.file.source],
+        arguments = ["unpack", tree.path, ctx.file.source.path, ctx.attr.digest, ctx.file._maker.path],
+        inputs = [ctx.file.source, ctx.file._maker],
         outputs = [tree],
         env = action_env(ctx),
         mnemonic = "ZigPackage",
@@ -19,7 +19,8 @@ _DRIVER = attr.label(default = "//:build/rules/generate.sh", executable = True, 
 
 _unpack = rule(
     implementation = _tree,
-    attrs = dict(TOOLS, _driver = _DRIVER, source = attr.label(allow_single_file = True), digest = attr.string()),
+    attrs = dict(TOOLS, _driver = _DRIVER, source = attr.label(allow_single_file = True), digest = attr.string(),
+                 _maker = attr.label(default = "//:zig_maker", allow_single_file = True, cfg = "exec")),
 )
 
 def _generate(ctx):

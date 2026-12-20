@@ -49,12 +49,18 @@ def run(path, command, env):
     return round(elapsed, 3)
 
 
-def actions(log):
+def entries(log):
     # Bazel emits consecutive pretty-printed JSON objects, not JSON lines.
     decoder = json.JSONDecoder()
     text = log.read_text().strip()
     while text:
         entry, end = decoder.raw_decode(text)
+        yield entry
+        text = text[end:].lstrip()
+
+
+def actions(log):
+    for entry in entries(log):
         if entry["cacheHit"]:
             raise SystemExit("Unexpected shared cache hit; local measurement required")
         yield (
@@ -62,7 +68,70 @@ def actions(log):
             entry["targetLabel"],
             float(entry["metrics"]["executionWallTime"].removesuffix("s")),
         )
-        text = text[end:].lstrip()
+
+
+def check_switches(work, env):
+    # Use the checkout's disk cache setting, isolated by snapshot(). Revisit
+    # each configuration after another has replaced its output paths.
+    log = work / "execution.json"
+    configs = (
+        ("debug", []),
+        ("safe", ["--config=safe"]),
+        ("ubsan", ["--config=ubsan"]),
+    )
+    for revisit in (False, True):
+        for name, flags in configs:
+            elapsed = run(
+                work / "src",
+                [
+                    "bazel",
+                    f"--output_base={work}/base",
+                    "test",
+                    "--remote_cache=",
+                    "--remote_executor=",
+                    "--symlink_prefix=/",
+                    "--lockfile_mode=error",
+                    "--noshow_progress",
+                    "--nocache_test_results",
+                    f"--execution_log_json_file={log}",
+                    *flags,
+                    "//:raw_consumer",
+                ],
+                env,
+            )
+            records = list(entries(log))
+            builds = [e for e in records if e["mnemonic"] != "TestRunner"]
+            # Bazel also labels the XML report generator as TestRunner.
+            tests = [
+                e
+                for e in records
+                if e["mnemonic"] == "TestRunner"
+                and "./raw_consumer" in e["commandArgs"]
+            ]
+            hits = [e for e in builds if e["runner"] == "disk cache hit"]
+            compiled = [
+                (e["mnemonic"], e["targetLabel"]) for e in builds if not e["cacheHit"]
+            ]
+            if len(tests) != 1 or tests[0]["cacheHit"]:
+                raise SystemExit(f"{name}: expected one uncached test")
+            if revisit:
+                restored = {e["targetLabel"] for e in hits}
+                if compiled or not NATIVE.union({"//:raw_consumer"}) <= restored:
+                    raise SystemExit(
+                        f"{name}: recompiled {compiled}, restored {restored}"
+                    )
+            elif ("GrpcZig", "//:raw_consumer") not in compiled:
+                raise SystemExit(f"{name}: first build did not compile the consumer")
+            phase = f"{name}-{'return' if revisit else 'first'}"
+            yield (
+                phase,
+                dict(
+                    seconds=elapsed,
+                    disk_hits=len(hits),
+                    compiled=compiled,
+                    tests=len(tests),
+                ),
+            )
 
 
 def build(work, phase, env, server):
@@ -139,7 +208,7 @@ def replace(path, old, new):
     path.write_text(text.replace(old, new))
 
 
-def measure(work, reference, server):
+def measure(work, reference, server, switches):
     src = work / "src"
     snapshot(src)
     cache = Path(
@@ -150,6 +219,9 @@ def measure(work, reference, server):
         GRPC_LITE_DEPENDENCY_CACHE=str(cache),
         ZIG_GLOBAL_CACHE_DIR=str(work / "zig-global"),
     )
+    if switches:
+        yield from check_switches(work, env)
+        return
     if reference:
         shutil.copytree(
             cache / "p", work / "zig-global/p", ignore=shutil.ignore_patterns("*.tmp")
@@ -188,21 +260,32 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument(
+        "--switches",
+        action="store_true",
+        help="verify checkout disk cache and uncached tests across configurations",
+    )
+    parser.add_argument(
         "--server", action="store_true", help="reuse one Bazel server per round"
     )
     parser.add_argument(
-        "--reference", action="store_true", help="also time the pre-switch Zig SDK"
+        "--reference", action="store_true", help="also time the Zig checkout SDK"
     )
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
+    if args.switches:
+        if args.reference:
+            parser.error("--switches cannot be combined with --reference")
+        args.server = True
     timings = defaultdict(list)
     (ROOT / ".zig-cache").mkdir(exist_ok=True)
     for index in range(args.rounds):
         with tempfile.TemporaryDirectory(dir=ROOT / ".zig-cache") as directory:
             work = Path(directory)
             try:
-                for phase, row in measure(work, args.reference, args.server):
+                for phase, row in measure(
+                    work, args.reference, args.server, args.switches
+                ):
                     print(
                         json.dumps(
                             dict(
@@ -215,6 +298,7 @@ if __name__ == "__main__":
                         "seconds",
                         "reference_seconds",
                         "hits",
+                        "disk_hits",
                         "misses",
                         "cycles_seconds",
                         "translation_seconds",

@@ -37,6 +37,8 @@ jobs:
       - uses: ./.github/actions/dependencies
       - name: Verify native and Zig action invalidation
         run: python3 build/check_cache.py --rounds 1
+      - name: Verify configuration changes reuse builds and rerun tests
+        run: python3 build/check_cache.py --rounds 1 --switches
       - uses: ./.github/actions/openssl
       - name: Rebuild with no external network or repository downloads
         run: bash build/check_offline.sh

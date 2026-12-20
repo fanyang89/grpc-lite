@@ -7,6 +7,7 @@ load("//:build/export/export.bzl", "zig_export")
 load("//:build/rules/cpp.bzl", "cpp_targets")
 load("//:build/rules/zig.bzl", "zig_targets")
 load("//:build/rules/harness.bzl", "harness_test")
+load("//:build/rules/tools.bzl", "zig_helper")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -15,6 +16,9 @@ exports_files(["mise.toml"])
 validate_modules()
 
 feature_settings()
+
+zig_helper(name = "zig_maker", kind = "maker", tags = ["manual"])
+zig_helper(name = "zig_translate", kind = "translate-c", tags = ["manual"])
 
 generators()
 
