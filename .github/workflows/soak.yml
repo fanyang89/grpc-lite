@@ -1,22 +1,7 @@
 name: Soak
 
 on:
-  pull_request:
-    paths:
-      - "src/**"
-      - "tests/official/**"
-      - "build.zig"
-      - "build/**"
-      - "BUILD.bazel"
-      - "MODULE.bazel*"
-      - ".bazel*"
-      - "build.zig.zon"
-      - "mise.toml"
-      - ".github/workflows/soak.yml"
-      - ".github/workflows/dependencies.yml"
-      - ".github/workflows/offline.yml"
-      - ".github/actions/dependencies/**"
-      - "tools/prepare_dependencies.py"
+  workflow_call:
   schedule:
     - cron: "17 3 * * 1"
   workflow_dispatch:
@@ -47,11 +32,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: soak-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   dependencies:
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/dependencies.yml
 
   offline:
@@ -104,6 +90,7 @@ jobs:
 
   streaming-soak:
     needs: dependencies
+    if: ${{ !cancelled() && (needs.dependencies.result == 'success' || (github.event_name == 'pull_request' && needs.dependencies.result == 'skipped')) }}
     name: Native cleartext streaming soak (x64)
     runs-on: ubuntu-24.04
     timeout-minutes: 25

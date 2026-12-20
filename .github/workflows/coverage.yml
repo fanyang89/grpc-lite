@@ -19,7 +19,9 @@ jobs:
   dependencies:
     uses: ./.github/workflows/dependencies.yml
 
+  # PRs and main pushes already gate the same revision on CI's offline job.
   offline:
+    if: github.event_name == 'workflow_dispatch'
     needs: dependencies
     uses: ./.github/workflows/offline.yml
 

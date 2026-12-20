@@ -30,6 +30,11 @@ def report(run_id):
         f"wall {wall / 60:.2f} min, {len(jobs)} jobs, "
         f"{total / 60:.2f} runner min ({rounded} rounded per job)"
     )
+    # Migration and smoke jobs can continue after the Required gate closes.
+    for job in jobs:
+        if job["name"] == "Required":
+            elapsed = seconds(run["createdAt"], job["completedAt"])
+            print(f"  Required: {job['conclusion']} at {elapsed / 60:.2f} min")
     for duration, job in sorted(zip(durations, jobs), key=lambda pair: -pair[0])[:5]:
         print(f"  {duration / 60:6.2f} min  {job['name']}")
     return total, rounded

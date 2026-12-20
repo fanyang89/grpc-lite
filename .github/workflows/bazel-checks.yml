@@ -1,0 +1,131 @@
+name: Bazel migration
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build-behavior:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.7.14
+      - uses: ./.github/actions/dependencies
+      - name: Verify native and Zig action invalidation
+        run: python3 build/check_cache.py --rounds 1
+      - name: Verify configuration changes reuse builds and rerun tests
+        run: python3 build/check_cache.py --rounds 1 --switches
+      - uses: ./.github/actions/openssl
+      - name: Rebuild with no external network or repository downloads
+        run: bash build/check_offline.sh
+      - name: Link the static SDK with system OpenSSL and profiling
+        run: |
+          bazel test --nocache_test_results --config=profile --config=openssl //:c-api-smoke //:cpp-c-api-smoke //sdk:c
+          if bash tools/package_static_library.sh bazel-bin/sdk/lib/libgrpc_lite.so \
+              "$RUNNER_TEMP/invalid.a" "$(command -v zig)" bazel-bin/cares/lib.a; then
+            echo "Packager accepted a shared runtime as a static archive" >&2
+            exit 1
+          fi
+
+  exported-configurations:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        group: [runtime, allocator, mbedtls, openssl]
+        series: ['4']
+        include:
+          - { runner: ubuntu-24.04, group: openssl, series: '3.5' }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.7.14
+      - uses: ./.github/actions/dependencies
+      - uses: ./.github/actions/openssl
+        if: matrix.group == 'openssl'
+        with:
+          series: ${{ matrix.series }}
+      - name: Test generated Zig checkout
+        run: |
+          bazel build //dist:zig_source
+          GRPC_LITE_ZIG_ARCHIVE=$(realpath bazel-bin/zig_export/grpc-lite-*.tar.gz)
+          export GRPC_LITE_ZIG_ARCHIVE
+          bash build/check_matrix.sh "${{ matrix.group }}"
+      - name: Exercise ARM64 Bazel TLS instrumentation
+        if: matrix.runner == 'ubuntu-24.04-arm' && (matrix.group == 'openssl' || matrix.group == 'mbedtls')
+        run: bazel test --nocache_test_results --config=${{ matrix.group }} --config=ubsan //:core_test //:raw_consumer
+
+  # Keep independent checks off the same 90-minute critical path.
+  parity:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &parity-mise
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: 2026.7.14
+      - uses: ./.github/actions/dependencies
+      - name: Check raw dependency closure
+        run: bazel test --nocache_test_results --repo_env=GRPC_LITE_BAZEL_RAW_ONLY=1 //:raw_consumer
+      - name: Check module propagation without the tracked Zig entry points
+        if: matrix.runner == 'ubuntu-24.04'
+        run: bash build/check_graph.sh
+      - name: Check manifest parity, mbedTLS and the repository lock
+        run: |
+          bazel build //dist:zig_source
+          cmp build.zig.zon bazel-bin/zig_export/build.zig.zon
+          bazel test --nocache_test_results --config=mbedtls //:core_test //:raw_consumer
+          git diff --exit-code -- MODULE.bazel.lock
+
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        suite: [archives, checkout]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - *parity-mise
+      - uses: ./.github/actions/dependencies
+      - name: Exercise the standalone Zig archive
+        if: matrix.suite == 'archives'
+        run: |
+          bazel build //dist:zig_source //:demo_proto
+          GRPC_LITE_ZIG_ARCHIVE="$(realpath bazel-bin/zig_export/grpc-lite-*.tar.gz)"
+          export GRPC_LITE_ZIG_ARCHIVE
+          export GRPC_LITE_CONSUMER_QUICK=1
+          export GRPC_LITE_EXPECTED_PROTO="$PWD/bazel-bin/demo.pb.zig"
+          bash tests/consumer/run_raw.sh
+          bash tests/consumer/run_typed_async.sh
+          python3 build/check_git_archive.py
+      - name: Compare checkout and exported package
+        if: matrix.suite == 'checkout'
+        run: |
+          bazel build //dist:zig_source
+          GRPC_LITE_ZIG_ARCHIVE="$(realpath bazel-bin/zig_export/grpc-lite-*.tar.gz)"
+          export GRPC_LITE_ZIG_ARCHIVE
+          bash build/check_checkout.sh
