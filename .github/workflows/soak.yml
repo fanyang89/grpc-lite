@@ -14,6 +14,7 @@ on:
       - "mise.toml"
       - ".github/workflows/soak.yml"
       - ".github/workflows/dependencies.yml"
+      - ".github/workflows/offline.yml"
       - ".github/actions/dependencies/**"
       - "tools/prepare_dependencies.py"
   schedule:
@@ -52,6 +53,10 @@ concurrency:
 jobs:
   dependencies:
     uses: ./.github/workflows/dependencies.yml
+
+  offline:
+    needs: dependencies
+    uses: ./.github/workflows/offline.yml
 
   soak:
     needs: dependencies

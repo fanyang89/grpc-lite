@@ -30,7 +30,7 @@ GROUPS = {
     "consumer": {
         "build/check_cache.py": 1,
         ".github/workflows/ci.yml": 1,
-        ".github/workflows/dependencies.yml": 1,
+        ".github/workflows/offline.yml": 1,
         "tests/consumer/run_raw.sh": 7,
         "tests/consumer/run_typed_async.sh": 1,
         "build/check_checkout.sh": 5,
