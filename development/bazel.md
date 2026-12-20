@@ -197,9 +197,10 @@ the reproducibility check uses two separate Bazel output bases. The offline
 CMake consumer needs the existing Docker or isolated-runner setup. A dirty
 manifest is suitable only for local validation.
 
-The separate [Bazel workflow](../.github/workflows/bazel.yml) retains the
-checkout comparison, cache and offline checks. Keep the standalone probe
-until one validated release cycle completes.
+The [migration checks](../.github/workflows/bazel-checks.yml) retain the
+checkout comparison, cache and offline checks. The [manual Bazel
+entry point](../.github/workflows/bazel.yml) runs CI with migration checks
+enabled. Keep the standalone probe until one validated release cycle completes.
 
 ## Scheduling local verification
 
@@ -283,20 +284,67 @@ job). The subsequent main CI run `50589694074` on `651ea3a` took 29.72
 wall minutes and 189.38 runner minutes. Both measurements predate the
 scheduling changes; runner speeds vary considerably.
 
-Verified source archives are published after integrity checks. Each
-workflow restores its own artifact for a separate network-disabled Zig
-build. `Required` explicitly checks this result. Each TLS backend runs
-Debug and ReleaseSafe together, with separate TSan and UBSan jobs.
-Package verification on each architecture groups the two archive consumers
-that need the same generated proto, leaving checkout comparison and cold
-C builds on a second runner.
+### PR #140 baseline and verification ownership
 
-For planning only, replaying PR #139's longest TLS step (968 s), setup
-(180 s) and dependency preparation excluding OpenSSL and offline validation
-(126 s) gives about 21.2 minutes before queueing and extra cold build work.
-Repeating TLS setup twice per backend adds about 11 runner minutes at
-those rates. Check actual wall time against 25 minutes and compare total
-runner minutes after publication; the replay does not measure either.
+The measured baseline for `0de26a6` is reproducible with:
+
+```sh
+python3 build/ci_time.py 50595843461 50595843444 50595843479 50595843462
+```
+
+| Workflow | Wall minutes | Runner minutes |
+| --- | ---: | ---: |
+| CI (Required) | 24.50 | 231.50 |
+| Bazel migration | 26.05 | 244.37 |
+| Coverage | 6.47 | 8.67 |
+| Soak | 13.15 | 11.08 |
+
+Total: 495.62 runner minutes, 524 rounded per job. For a new PR, pass
+the CI and Coverage run IDs for the same SHA. CI contains the migration
+and applicable streaming smoke jobs. Compare the `Required` completion
+time against 25 minutes, including queue time. The whole run can finish
+later. Count every executed job toward the 440 runner-minute budget.
+
+The following mapping uses `2b03000` as the pre-change tree. Unless
+specified, the checks run on both `ubuntu-24.04` and `ubuntu-24.04-arm`.
+`//:core` includes `//:core_test`; `//:consumers` includes raw and typed.
+The CI test commands disable test result caching.
+
+| Previous job or step | Owner after consolidation | Equivalent inputs and remaining checks |
+| --- | --- | --- |
+| Bazel `callers` and four Core invocations | Required Workflow lint | `python3 build/check_callers.py` inventories the same Git tree once, independent of CPU and optimization. |
+| `parity` repository builds and tests | Required Core | `//:programs //sdk:cpp //dist:zig_source` and `//:core //:async //:consumers //export:check` use Debug (previous default) and ReleaseSafe (`--config=safe` sets the same define). Core also runs `//export:check_tracked`, Debug `--config=epoll //:core`, injected fallback and a lockfile diff. |
+| Remaining `parity` | Migration parity | Keep raw-only resolution, x64 module propagation without tracked entry points, manifest comparison, mbedTLS core/raw and lockfile checks. |
+| `packages` generated C verification | Required Generated C bundle and consumer | The same `check-transpiled-c` script builds twice with independent cold output bases. Explicit GNU targets match the former host defaults. The no-Zig job downloads that architecture's archive and checksum and runs `run_cmake_c.sh` offline. Checkout comparison and both Zig archives remain separate. |
+| `peers` ABI and C++ SDK; x64 Package consumer C++ | Required ReleaseSafe Core | `test-c-abi` invokes `run_abi.sh`; `test-consumer-cpp` invokes `run_cpp.sh` against `//sdk:cpp` and the C++ server already built by `//:programs`. Install protobuf development files before the host fingerprint is taken. Keep raw, typed and system protoc checks in Package consumer. |
+| `peers` grpcurl, official peers, TLS and framing | Required Interop | Run `interop.sh`, `run_unary.sh` and `run_tls.sh` (callback and task), `run_http2.sh` and `run_http2_edge.sh`. Use pinned OpenSSL 4 for `--config=openssl //:core_test //:raw_consumer`. ARM64 also keeps `--ipv6-cleartext`. |
+| `instrumentation` cleartext | Required x64 Sanitizer and Gperftools | Both `--config=tsan` and `--config=ubsan` run core and raw; retain TSan async. `--config=profile` covers both libraries. Preserve profiler-only `--define=tcmalloc=false` with environment test, and allocator-only `--define=tcmalloc=true` with C API smoke. |
+| `exported-configurations` x64 Bazel TLS instrumentation | Required TLS | Add raw to core for OpenSSL 3.5, OpenSSL 4 and mbedTLS, each with TSan and UBSan. ARM64 OpenSSL 4 and mbedTLS Bazel UBSan stay in migration. All nine extracted standalone Zig configurations still run `build/check_matrix.sh`. |
+| Bazel and PR Soak dependency preparation and offline build; PR/main Coverage offline build | CI dependencies and Required offline | One verified `zig-dependencies` artifact per CI run. Migration and smoke download private copies. Keep the separate network-disabled Bazel rebuild in `build-behavior`. Coverage prepares its own inputs to isolate Codecov OIDC permissions from read-only release validation. |
+
+Manual Coverage and scheduled/manual Soak still prepare and verify their
+own dependencies. PR smoke uses the original paths plus `ci.yml` and
+defaults to running if the merge base is unavailable. Standalone CI and
+release tag validation retain their Required jobs. Manual Bazel dispatch
+also runs those jobs to include the checks moved out of migration.
+
+**Estimate:** PR #140 spent 19.14 runner minutes on repeated parity tests,
+9.73 on repeated C verification, 19.08 on peers, 9.05 on instrumentation,
+19.88 on x64 Bazel TLS instrumentation, 20.82 on repeated preparation and
+offline jobs, and 0.13 on callers. Removing those intervals leaves 397.78
+minutes before transferred work and timing variation. This leaves about
+42 minutes for added work within the budget. Re-measure on hosted runners;
+OpenSSL 3.5 TSan and Package consumer took 21.47 and 22.37 minutes alone.
+
+Local verification on Linux x86_64 with prepared dependencies and system
+protoc took 253.95, 258.67 and 258.68 s (warm median 258.67 s). Each run
+reported 593 disk hits, 244 test executions across 15 Bazel invocations,
+nine consumer builds, both independent C builds, six offline consumer
+tests and all eight HTTP/2 edge cases. The local scheduler is unchanged.
+Nine additional commands extracted from the revised CI jobs passed all
+86 uncached test executions on x86_64 (system OpenSSL 4.0.4, mbedTLS,
+cleartext sanitizers and allocator variants). The pinned OpenSSL builds
+and ARM64 jobs still require hosted verification.
 
 ## Local check timings, 2026-12-20
 

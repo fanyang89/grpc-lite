@@ -8,6 +8,10 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      include-bazel:
+        description: Include the standalone migration checks on manual Bazel runs
+        type: boolean
+        default: false
       validation-ref:
         description: Git commit to validate
         required: false
@@ -39,12 +43,33 @@ jobs:
     name: Workflow lint
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      soak: ${{ steps.paths.outputs.soak }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.validation-ref || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: Select streaming smoke for relevant PRs
+        id: paths
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # A missing merge base also selects smoke.
+          if ! git diff --quiet "$BASE...$HEAD_SHA" -- src tests/official build.zig build \
+            BUILD.bazel 'MODULE.bazel*' '.bazel*' build.zig.zon mise.toml \
+            .github/workflows/{ci,soak,dependencies,offline}.yml \
+            .github/actions/dependencies tools/prepare_dependencies.py; then
+            echo 'soak=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Audit project build callers
+        run: python3 build/check_callers.py
 
       - name: Install mise tools
         uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
@@ -101,13 +126,18 @@ jobs:
       - name: Restore verified dependencies
         uses: ./.github/actions/dependencies
 
+      # Install before Bazel fingerprints the host package database.
+      - name: Install protobuf C++ tools for the SDK consumer
+        if: matrix.optimize == 'ReleaseSafe'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libprotobuf-dev protobuf-compiler
+
       - name: Build
         run: bazel build --define=optimize=${{ matrix.optimize }} //:programs //sdk:cpp //dist:zig_source
 
       - name: Test
-        run: |
-          python3 build/check_callers.py
-          bazel test --nocache_test_results --define=optimize=${{ matrix.optimize }} //:core //:consumers //export:check //export:check_tracked
+        run: bazel test --nocache_test_results --define=optimize=${{ matrix.optimize }} //:core //:consumers //export:check //export:check_tracked
 
       - name: Test automatic fallback without io_uring
         if: matrix.optimize == 'Debug'
@@ -130,6 +160,13 @@ jobs:
       - name: Check released C ABI baseline and old-header consumer
         if: matrix.optimize == 'ReleaseSafe'
         run: mise run test-c-abi
+
+      - name: Test installed C++ headers and unary/streaming package consumers
+        if: matrix.optimize == 'ReleaseSafe'
+        run: mise run test-consumer-cpp
+
+      - name: Check repository lock after Core builds
+        run: git diff --exit-code -- MODULE.bazel.lock
 
   package-consumer:
     needs: dependencies
@@ -173,8 +210,6 @@ jobs:
           packages=".zig-cache/system-protoc-packages"
           zig build --pkg-dir "$packages" gen-proto gen-interop-proto gen-grpcpp
           test -z "$(find "$packages" -path '*/bin/protoc' -print -quit)"
-      - name: Test installed C++ headers and unary/streaming package consumers
-        run: mise run test-consumer-cpp
 
   generated-c-bundle:
     needs: dependencies
@@ -310,11 +345,11 @@ jobs:
 
       - name: Run TLS ThreadSanitizer tests
         if: matrix.suite == 'tsan'
-        run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=tsan --test_timeout=30 //:core
+        run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=tsan --test_timeout=30 //:core //:raw_consumer
 
       - name: Run TLS UndefinedBehaviorSanitizer tests
         if: matrix.suite == 'ubsan'
-        run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=ubsan //:core
+        run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=ubsan //:core //:raw_consumer
 
   gperftools:
     needs: dependencies
@@ -339,6 +374,11 @@ jobs:
       - name: Run gperftools tests
         run: mise run test-gperftools
 
+      - name: Check profiler-only and tcmalloc-only configurations
+        run: |
+          bazel test --nocache_test_results --config=profile --define=tcmalloc=false //:gperftools_test //:profile_env_test //:core_test
+          bazel test --nocache_test_results --define=tcmalloc=true //:gperftools_test //:core_test //:c-api-smoke
+
   sanitizer:
     needs: dependencies
     name: Sanitizer (${{ matrix.name }})
@@ -348,8 +388,10 @@ jobs:
         include:
           - name: TSan
             task: test-tsan
+            config: tsan
           - name: UBSan
             task: test-ubsan
+            config: ubsan
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -369,6 +411,9 @@ jobs:
 
       - name: Run sanitizer tests
         run: mise run ${{ matrix.task }}
+
+      - name: Test instrumented raw consumer
+        run: bazel test --nocache_test_results --config=${{ matrix.config }} //:raw_consumer
 
   interop:
     needs: dependencies
@@ -418,16 +463,17 @@ jobs:
 
       - uses: ./.github/actions/openssl
 
+      - name: Test OpenSSL core and raw consumer
+        run: bazel test --nocache_test_results --config=openssl //:core_test //:raw_consumer
+
       - name: Run IPv6 cleartext interop
         if: matrix.arch == 'arm64'
         run: mise exec -- tests/official/run_tls.sh --ipv6-cleartext
 
       - name: Run official TLS interop
-        if: matrix.arch == 'x64'
         run: mise run interop-tls
 
       - name: Run task TLS and mTLS interop with zio
-        if: matrix.arch == 'x64'
         run: mise run interop-async-tls
 
       - name: Run official HTTP/2 framing report
@@ -490,3 +536,15 @@ jobs:
           test "$SANITIZER_RESULT" = success
           test "$TLS_TEST_RESULT" = success
           test "$INTEROP_RESULT" = success
+
+  # Reuse the run's verified archives without adding these jobs to Required.
+  # Release tags and standalone CI dispatch retain the Required suites only.
+  migration:
+    if: inputs.include-bazel || github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    needs: dependencies
+    uses: ./.github/workflows/bazel-checks.yml
+
+  streaming-smoke:
+    if: github.event_name == 'pull_request' && needs.workflow-lint.outputs.soak == 'true'
+    needs: [dependencies, workflow-lint]
+    uses: ./.github/workflows/soak.yml
