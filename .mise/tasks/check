@@ -18,53 +18,14 @@ actionlint
 python3 tools/check_release_version.py
 python3 tests/check_release_version_test.py
 python3 tests/prepare_dependencies_test.py
+python3 -B build/check_parallel_test.py >/dev/null
 python3 build/check_callers.py
 bazel test --nocache_test_results //export:check //export:check_tracked
 next_phase abi
 bash tests/consumer/run_abi.sh
 
-next_phase release
-mise run test-consumer-cmake-c
-
-next_phase debug
-mise run build
-mise run test
-mise run test-async
-next_phase safe
-mise run build-release-safe
-mise run test-release-safe
-bazel test --nocache_test_results --config=safe --test_timeout=30 //:async
-
-next_phase raw-consumer
-tests/consumer/run_raw.sh
-next_phase typed-consumer
-bash tests/consumer/run_typed_async.sh
-next_phase cpp-consumer
-tests/consumer/run_cpp.sh
-
-next_phase sanitizers
-mise run test-tsan
-mise run test-ubsan
-
-next_phase tls
-bazel test --nocache_test_results --config=mbedtls --config=safe //:core
-mise run test-tls
-mise run test-tls-release-safe
-mise run test-tls-tsan
-mise run test-tls-ubsan
-
-next_phase allocators
-mise run test-gperftools
-bazel test --nocache_test_results --config=profile --define=tcmalloc=false //:core //:gperftools_test //:profile_env_test
-bazel test --nocache_test_results --define=tcmalloc=true //:core //:gperftools_test
-
-next_phase interop
-scripts/interop.sh
-tests/official/run_unary.sh
-INTEROP_SERVER_MODE=task tests/official/run_unary.sh
-tests/official/run_tls.sh
-INTEROP_SERVER_MODE=task tests/official/run_tls.sh
-tests/official/run_http2.sh
-python3 -B -m unittest discover -s tests/official -p test_http2_edge_runner.py
-tests/official/run_http2_edge.sh
-next_phase complete
+next_phase archive
+bazel build //dist:zig_source
+archive="bazel-bin/zig_export/grpc-lite-$(python3 tools/check_release_version.py).tar.gz"
+next_phase checks
+exec python3 -B build/check_parallel.py "$archive"

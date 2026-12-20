@@ -23,6 +23,10 @@ jobs:
     with:
       validation-ref: ${{ github.sha }}
 
+  offline:
+    needs: dependencies
+    uses: ./.github/workflows/offline.yml
+
   build-behavior:
     needs: dependencies
     runs-on: ubuntu-24.04
@@ -129,6 +133,7 @@ jobs:
       fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        suite: [archives, checkout-and-c]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
@@ -139,6 +144,7 @@ jobs:
       - *parity-mise
       - uses: ./.github/actions/dependencies
       - name: Exercise the standalone Zig archive
+        if: matrix.suite == 'archives'
         run: |
           bazel build //dist:zig_source //:demo_proto
           GRPC_LITE_ZIG_ARCHIVE="$(realpath bazel-bin/zig_export/grpc-lite-*.tar.gz)"
@@ -147,9 +153,16 @@ jobs:
           export GRPC_LITE_EXPECTED_PROTO="$PWD/bazel-bin/demo.pb.zig"
           bash tests/consumer/run_raw.sh
           bash tests/consumer/run_typed_async.sh
-          bash build/check_checkout.sh
           python3 build/check_git_archive.py
+      - name: Compare checkout and exported package
+        if: matrix.suite == 'checkout-and-c'
+        run: |
+          bazel build //dist:zig_source
+          GRPC_LITE_ZIG_ARCHIVE="$(realpath bazel-bin/zig_export/grpc-lite-*.tar.gz)"
+          export GRPC_LITE_ZIG_ARCHIVE
+          bash build/check_checkout.sh
       - name: Compare independent generated C builds and run offline consumers
+        if: matrix.suite == 'checkout-and-c'
         run: GRPC_LITE_BUILD_SYSTEM=bazel mise run test-consumer-cmake-c
 
   peers:

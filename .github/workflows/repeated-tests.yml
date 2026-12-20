@@ -22,6 +22,10 @@ jobs:
   dependencies:
     uses: ./.github/workflows/dependencies.yml
 
+  offline:
+    needs: dependencies
+    uses: ./.github/workflows/offline.yml
+
   repeated-tests:
     needs: dependencies
     name: ${{ matrix.name }} x${{ inputs.iterations || '20' }}

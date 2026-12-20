@@ -29,6 +29,12 @@ jobs:
     with:
       validation-ref: ${{ inputs.validation-ref || github.sha }}
 
+  offline:
+    needs: dependencies
+    uses: ./.github/workflows/offline.yml
+    with:
+      validation-ref: ${{ inputs.validation-ref || github.sha }}
+
   workflow-lint:
     name: Workflow lint
     runs-on: ubuntu-24.04
@@ -50,6 +56,9 @@ jobs:
 
       - name: Validate workflows
         run: mise run ci-lint
+
+      - name: Test local check scheduling
+        run: python3 -B build/check_parallel_test.py
 
       - name: Check release versions and mismatch regressions
         run: |
@@ -259,14 +268,16 @@ jobs:
 
   tls-test:
     needs: dependencies
-    name: TLS (${{ matrix.label }})
+    name: TLS (${{ matrix.backend }}, ${{ matrix.suite }})
     strategy:
       fail-fast: false
       matrix:
+        backend: [openssl-4, openssl-3.5, mbedtls]
+        suite: [standard, tsan, ubsan]
         include:
-          - { label: OpenSSL 4, backend: openssl, series: '4' }
-          - { label: OpenSSL 3.5, backend: openssl, series: '3.5' }
-          - { label: mbedTLS, backend: mbedtls }
+          - { backend: openssl-4, config: openssl, series: '4' }
+          - { backend: openssl-3.5, config: openssl, series: '3.5' }
+          - { backend: mbedtls, config: mbedtls }
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -285,21 +296,25 @@ jobs:
         uses: ./.github/actions/dependencies
 
       - uses: ./.github/actions/openssl
-        if: matrix.backend == 'openssl'
+        if: matrix.config == 'openssl'
         with:
           series: ${{ matrix.series }}
 
       - name: Run TLS tests
-        run: bazel test --nocache_test_results --config=${{ matrix.backend }} //:core
+        if: matrix.suite == 'standard'
+        run: bazel test --nocache_test_results --config=${{ matrix.config }} //:core
 
       - name: Run ReleaseSafe TLS tests
-        run: bazel test --nocache_test_results --config=${{ matrix.backend }} --config=safe //:core
+        if: matrix.suite == 'standard'
+        run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=safe //:core
 
       - name: Run TLS ThreadSanitizer tests
-        run: bazel test --nocache_test_results --config=${{ matrix.backend }} --config=tsan --test_timeout=30 //:core
+        if: matrix.suite == 'tsan'
+        run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=tsan --test_timeout=30 //:core
 
       - name: Run TLS UndefinedBehaviorSanitizer tests
-        run: bazel test --nocache_test_results --config=${{ matrix.backend }} --config=ubsan //:core
+        if: matrix.suite == 'ubsan'
+        run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=ubsan //:core
 
   gperftools:
     needs: dependencies
@@ -437,6 +452,7 @@ jobs:
     if: always()
     needs:
       - dependencies
+      - offline
       - workflow-lint
       - core-test
       - generated-c-bundle
@@ -452,6 +468,7 @@ jobs:
       - name: Verify required jobs
         env:
           DEPENDENCIES_RESULT: ${{ needs.dependencies.result }}
+          OFFLINE_RESULT: ${{ needs.offline.result }}
           WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
           CORE_TEST_RESULT: ${{ needs.core-test.result }}
           GENERATED_C_BUNDLE_RESULT: ${{ needs.generated-c-bundle.result }}
@@ -463,6 +480,7 @@ jobs:
           INTEROP_RESULT: ${{ needs.interop.result }}
         run: |
           test "$DEPENDENCIES_RESULT" = success
+          test "$OFFLINE_RESULT" = success
           test "$WORKFLOW_LINT_RESULT" = success
           test "$CORE_TEST_RESULT" = success
           test "$GENERATED_C_BUNDLE_RESULT" = success

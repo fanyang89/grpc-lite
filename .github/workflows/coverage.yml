@@ -19,6 +19,10 @@ jobs:
   dependencies:
     uses: ./.github/workflows/dependencies.yml
 
+  offline:
+    needs: dependencies
+    uses: ./.github/workflows/offline.yml
+
   coverage:
     needs: dependencies
     name: Core Zig coverage

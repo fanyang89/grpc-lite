@@ -201,6 +201,103 @@ The separate [Bazel workflow](../.github/workflows/bazel.yml) retains the
 checkout comparison, cache and offline checks. Keep the standalone probe
 until one validated release cycle completes.
 
+## Scheduling local verification
+
+`mise run check` validates the checkout and ABI, then takes a read-only
+snapshot of `//dist:zig_source` before any configuration switch can change
+`bazel-bin`. Raw and typed consumers unpack it into distinct temporary
+projects with their own global and local Zig caches. The release job still
+builds twice in sequence with independent output bases and caches disabled,
+compares the archives and checksums, and runs the offline consumers. The
+fourth job serializes the remaining checkout builds and tests.
+
+The default limit is one job per four available CPUs and four GiB of
+available memory, up to four jobs. Linux affinity and cgroup v2 ancestor
+limits apply. Unsupported hosts fall back to one job. This controls job
+admission, not each compiler's thread count. Set `GRPC_LITE_CHECK_JOBS`
+to 1–4 to lower the cap, e.g. `GRPC_LITE_CHECK_JOBS=1 mise run check`.
+The scheduler prints temporary log paths on launch and replays logs as
+jobs finish. Failure or interruption stops queued work, terminates active
+process groups and removes the snapshot and logs.
+
+### Local measurements, 2026-12-20
+
+Linux x86_64, 32 logical CPUs, 92 GiB RAM, prepared dependencies and system
+protoc. The serial baseline used the same source tree as `651ea3a`. The
+parallel prototype took 254.06 s. After a 256.12 s warm-up with the
+implemented scheduler, three consecutive `mise run check` runs measured:
+
+| Run | Wall (s) | User + system (s) | Disk hits |
+| --- | ---: | ---: | ---: |
+| Serial baseline | 656.35 | 896.93 | 593 |
+| Four jobs, 1 | 259.70 | 988.02 | 593 |
+| Four jobs, 2 | 259.77 | 988.13 | 593 |
+| Four jobs, 3 | 260.86 | 990.19 | 593 |
+
+Median wall time fell 60.4% to 259.77 s. Reported CPU time increased
+10.2%. The baseline used shell `time`, and parallel runs used GNU `time`;
+neither includes all resident Bazel server activity. GNU `time` reported
+1196–1208 MiB maximum RSS per run, a single-process high-water mark.
+Concurrent processes can use more memory in aggregate. The checkout
+action cache occupied 5.3 GiB.
+
+Each measured run passed 15 Bazel test invocations with 244 executions,
+nine Zig consumer builds, both cold release builds and their comparison,
+six offline consumer tests and all eight HTTP/2 edge cases. On the median
+run raw took 257.3 s, release 201.5 s, typed 163.9 s and the main job
+95.9 s. Raw consumer compilation determines the overall duration.
+
+### Native consumer costs
+
+The serial run on the `651ea3a` tree built c-ares and nghttp2 five times
+each for raw consumers (Debug, ReleaseSafe, TSan, UBSan and ReleaseFast).
+Both Debug TLS builds reused those libraries. Typed consumers independently
+built Debug and ReleaseSafe copies. The latter two pairs took 16/7 s and
+12/3 s respectively; timings overlap. `Config.native` in the generated
+package passes optimization, target and sanitizer inputs to
+`tools/build_native.sh`. Keep these configurations distinct. Sharing native
+outputs between consumers would mask missing inputs in standalone builds.
+The next useful measurement is the raw UBSan CMake configuration and
+compilation breakdown (30 s for c-ares and 21 s for nghttp2).
+
+## Measuring GitHub Actions
+
+Use `python3 build/ci_time.py RUN_ID ...` with Python 3.11+ and an
+authenticated `gh` in this checkout. Supply all workflow IDs for the same
+revision to compare total runner usage. The report covers completed first
+attempts, excludes skipped jobs, measures wall time from workflow creation to
+the last job completion, and sums job durations excluding queue time.
+Per-job minute rounding is an estimate, not a billing report.
+
+Baseline for PR #139 (`9b978bc`):
+
+| Workflow | Run ID | Wall minutes | Runner minutes |
+| --- | --- | ---: | ---: |
+| CI (Required) | 50583198969 | 44.87 | 213.22 |
+| Bazel migration | 50583199061 | 40.70 | 249.42 |
+| Coverage | 50583198992 | 11.00 | 10.77 |
+| Soak | 50583199006 | 9.23 | 9.13 |
+
+Total: 482.53 runner minutes across 43 executed jobs (507 rounded per
+job). The subsequent main CI run `50589694074` on `651ea3a` took 29.72
+wall minutes and 189.38 runner minutes. Both measurements predate the
+scheduling changes; runner speeds vary considerably.
+
+Verified source archives are published after integrity checks. Each
+workflow restores its own artifact for a separate network-disabled Zig
+build. `Required` explicitly checks this result. Each TLS backend runs
+Debug and ReleaseSafe together, with separate TSan and UBSan jobs.
+Package verification on each architecture groups the two archive consumers
+that need the same generated proto, leaving checkout comparison and cold
+C builds on a second runner.
+
+For planning only, replaying PR #139's longest TLS step (968 s), setup
+(180 s) and dependency preparation excluding OpenSSL and offline validation
+(126 s) gives about 21.2 minutes before queueing and extra cold build work.
+Repeating TLS setup twice per backend adds about 11 runner minutes at
+those rates. Check actual wall time against 25 minutes and compare total
+runner minutes after publication; the replay does not measure either.
+
 ## Local check timings, 2026-12-20
 
 On Linux x86_64, `mise run check` took 33m50s to prime the cache.

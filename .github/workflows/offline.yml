@@ -1,0 +1,38 @@
+name: Verify offline dependencies
+
+on:
+  workflow_call:
+    inputs:
+      validation-ref:
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.validation-ref || github.sha }}
+          persist-credentials: false
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          version: 2026.7.14
+      - uses: ./.github/actions/dependencies
+      - uses: ./.github/actions/openssl
+      - name: Verify an offline build with optional integrations
+        shell: bash
+        run: |
+          mkdir -p .zig-cache/offline-global/p
+          cp .zig-cache/dependencies/p/*.tar.gz .zig-cache/offline-global/p/
+          sudo unshare --net -- runuser -u "$(id -un)" -- env \
+            "PATH=$PATH" \
+            "GRPC_LITE_SYSTEM_PROTOC=$GRPC_LITE_SYSTEM_PROTOC" \
+            "PKG_CONFIG_PATH=$PKG_CONFIG_PATH" \
+            "LD_LIBRARY_PATH=$LD_LIBRARY_PATH" \
+            "ZIG_GLOBAL_CACHE_DIR=$PWD/.zig-cache/offline-global" \
+            zig build -Dzio=true -Dtls=true -Dgperftools=true
