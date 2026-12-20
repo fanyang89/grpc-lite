@@ -3,6 +3,14 @@ set -euo pipefail
 
 library=$1
 target=$2
+init_cache() {
+    export ZIG_GLOBAL_CACHE_DIR="$work/global" ZIG_LOCAL_CACHE_DIR="$work/local"
+    if [[ -n ${GRPC_TRANSLATE_SEED:-} ]]; then
+        mkdir "$ZIG_GLOBAL_CACHE_DIR"
+        cp -RL "$GRPC_TRANSLATE_SEED/." "$ZIG_GLOBAL_CACHE_DIR/"
+        chmod -R u+w "$ZIG_GLOBAL_CACHE_DIR"
+    fi
+}
 if [[ $library == cpucycles-bindings ]]; then
     bindings=$3
     source=$4
@@ -10,7 +18,7 @@ if [[ $library == cpucycles-bindings ]]; then
     header=$6
     work=$(mktemp -d "$PWD/$(dirname "$bindings")/work.XXXXXXXX")
     trap 'rm -rf "$work"' EXIT
-    export ZIG_GLOBAL_CACHE_DIR="$work/global" ZIG_LOCAL_CACHE_DIR="$work/local"
+    init_cache
     tar xzf "$source" -C "$work" --strip-components=1
     printf '%s' "$header" > "$work/bindings.h"
     zig translate-c -lc -target "$target" -I"$work/$include" "$work/bindings.h" > "$bindings"
@@ -30,7 +38,7 @@ fi
 
 work=$(mktemp -d "$PWD/$(dirname "$primary")/work.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-export ZIG_GLOBAL_CACHE_DIR="$work/global" ZIG_LOCAL_CACHE_DIR="$work/local"
+init_cache
 zig=$(realpath "$(command -v zig)")
 if [[ $library == openssl ]]; then
     include=${GRPC_OPENSSL_INCLUDE:?}

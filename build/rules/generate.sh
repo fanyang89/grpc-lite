@@ -5,6 +5,9 @@ out=$2
 source=$3
 case "$kind" in
     unpack)
+        mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
+        cp -RL "$5/." "$ZIG_GLOBAL_CACHE_DIR/"
+        chmod -R u+w "$ZIG_GLOBAL_CACHE_DIR"
         mkdir -p "$out"
         tar xzf "$source" --strip-components=1 -C "$out"
         actual=$(zig fetch "$out")

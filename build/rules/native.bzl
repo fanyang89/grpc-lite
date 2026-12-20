@@ -19,9 +19,9 @@ def _cycles_bindings(ctx, target, spec, bindings):
     ctx.actions.run(
         executable = "/bin/bash",
         arguments = [ctx.file._driver.path, "cpucycles-bindings", target, bindings.path, ctx.file.source.path, spec.include, spec.header],
-        inputs = [ctx.file._driver, ctx.file.source],
+        inputs = [ctx.file._driver, ctx.file.source, ctx.file._translate],
         outputs = [bindings],
-        env = action_env(ctx),
+        env = dict(action_env(ctx), GRPC_TRANSLATE_SEED = ctx.file._translate.path),
         mnemonic = "GrpcTranslate",
         progress_message = "Translating libcpucycles headers",
     )
@@ -36,6 +36,10 @@ def _native_impl(ctx):
     archive = None
     outputs = [bindings]
     inputs = [ctx.file._driver, ctx.file.source]
+    env = action_env(ctx)
+    if library != "cpucycles":
+        inputs.append(ctx.file._translate)
+        env["GRPC_TRANSLATE_SEED"] = ctx.file._translate.path
     args = ctx.actions.args()
     args.add_all([ctx.file._driver, library, cfg.target, cfg.arch, mode])
     if library != "cpucycles":
@@ -74,7 +78,7 @@ def _native_impl(ctx):
         arguments = [args],
         inputs = inputs,
         outputs = [archive] if library == "cpucycles" else outputs,
-        env = action_env(ctx),
+        env = env,
         mnemonic = "GrpcNative",
         progress_message = "Building %s (%%{label})" % library,
     )
@@ -90,6 +94,7 @@ _native_library = rule(
         library = attr.string(mandatory = True, values = NATIVE.keys() + ["openssl"]),
         source = attr.label(mandatory = True, allow_single_file = True),
         _driver = attr.label(default = "//:build/rules/native_driver.sh", allow_single_file = True),
+        _translate = attr.label(default = "//:zig_translate", allow_single_file = True, cfg = "exec"),
         _builder = attr.label(default = "//:tools/build_native.sh", allow_single_file = True),
         _force_source = attr.label(default = "//:tools/gperftools_force_link.c", allow_single_file = True),
         _mbedtls_config = attr.label(default = "//:tools/mbedtls_user_config.h", allow_single_file = True),

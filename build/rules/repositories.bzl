@@ -47,6 +47,8 @@ def _local_tools(ctx):
         fail("Update the Zig package minimum and toolchain together")
     paths = []
     versions = {}
+    # A version string can survive an in-place toolchain replacement.
+    binaries = []
     for key in ["zig", "cmake", "ninja", "protoc"]:
         tool = ctx.which(key)
         if not tool:
@@ -54,12 +56,19 @@ def _local_tools(ctx):
                 continue
             fail("missing %s; run mise install and build with mise exec -- bazel" % key)
         ctx.watch(tool.realpath)
+        binaries.append(str(tool.realpath))
         check = ctx.execute([tool, "version" if key == "zig" else "--version"])
         version = check.stdout.splitlines()[0].split(" ")[-1] if not check.return_code else ""
         if key in pins and version != pins[key]:
             fail("%s requires %s, got %s at %s; use mise exec -- bazel" % (key, pins[key], version, tool))
         versions[key] = version
         paths.append(str(tool.dirname))
+    for path in ["/usr/bin/cc", "/usr/bin/ld", "/usr/include/stdio.h", "/usr/include/features.h", "/var/lib/dpkg/status"]:
+        file = ctx.path(path)
+        ctx.watch(file)
+        if file.exists:
+            binaries.append(str(file))
+    versions["host"] = _fingerprint(ctx, binaries)
     ssl = {}
     pkg_config = ctx.which("pkg-config")
     if pkg_config:
@@ -67,6 +76,15 @@ def _local_tools(ctx):
             result = ctx.execute([pkg_config, option, "libssl"], environment = {"PKG_CONFIG_PATH": ctx.getenv("PKG_CONFIG_PATH", "")})
             if result.return_code == 0:
                 ssl[key] = result.stdout.strip()
+        if ssl.get("lib") and ssl.get("include"):
+            files = []
+            for path in [ssl["lib"] + "/libssl.so", ssl["lib"] + "/libcrypto.so", ssl["include"] + "/openssl/ssl.h"]:
+                file = ctx.path(path)
+                ctx.watch(file)
+                if file.exists:
+                    files.append(path)
+            if files:
+                ssl["fingerprint"] = _fingerprint(ctx, files)
     ctx.file("BUILD.bazel", "")
     ctx.file("openssl.bzl", "OPENSSL = %r\n" % ssl)
     ctx.file("tools.bzl", "ARCH = %r\nTOOLS_PATH = %r\nVERSIONS = %r\n" % (
@@ -74,6 +92,12 @@ def _local_tools(ctx):
         ":".join(paths + ["/usr/bin", "/bin"]),
         versions,
     ))
+
+def _fingerprint(ctx, files):
+    result = ctx.execute(["/usr/bin/sha256sum"] + files)
+    if result.return_code:
+        fail(result.stderr)
+    return result.stdout.strip()
 
 local_tools = repository_rule(
     implementation = _local_tools,

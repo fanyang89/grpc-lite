@@ -1,5 +1,9 @@
 # The native toolchain currently uses the local Linux sysroot.
 build --remote_upload_local_results=false
+# Keep prior configurations when --define reuses the same output paths.
+build --disk_cache=.zig-cache/bazel-actions
+build --experimental_disk_cache_gc_max_size=20G
+build --experimental_disk_cache_gc_max_age=14d
 build --jobs=4
 test --test_output=errors
 build:safe --define=optimize=ReleaseSafe

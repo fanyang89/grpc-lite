@@ -69,16 +69,42 @@ No repository caller of `dep.artifact()` was found.
 - [Local tools](../build/rules/repositories.bzl) validate mise versions.
   The Zig installation, host sysroot, system `protoc`, shell utilities and
   OpenSSL installation are local inputs. Use `PKG_CONFIG_PATH` for an
-  alternate libssl. Keep shared cache uploads disabled. Clean the Bazel
-  output base after replacing a system library in place.
+  alternate libssl. Keep shared cache uploads disabled. Tool binaries,
+  selected system headers, the Debian package database when present, and
+  the OpenSSL libraries and primary header contribute to local cache keys.
+  These checks do not cover every sysroot file. After replacing an untracked
+  host input in place or moving a checkout between machines, run `bazel clean`
+  and remove `.zig-cache/bazel-actions` before rebuilding.
 
 ## Incremental and offline builds
 
 ```sh
 mise exec -- python3 build/check_cache.py --reference
 mise exec -- python3 build/check_cache.py --server
+mise exec -- python3 build/check_cache.py --switches --rounds 1
 mise exec -- bash build/check_offline.sh
 ```
+
+`mise run check` reports elapsed seconds by phase. The checkout-local
+Bazel disk cache keeps previous configurations when a different build
+overwrites their output paths. Bazel collects old entries while idle
+with targets of 20 GiB and 14 days. This is separate from the dependency
+archives in `.zig-cache/dependencies`. Do not upload the action cache
+or reuse it across hosts. Use `--disk_cache=` to disable it for one
+invocation. The offline and two independent release builds already do so.
+
+`--switches` runs the raw consumer in Debug, ReleaseSafe and UBSan twice
+in an isolated checkout. On the second pass all three native libraries
+and the Zig executable must come from disk, with no compiler processes.
+The test itself must run each time. The check uses a resident server;
+the other cache measurements disable disk reuse.
+
+Zig 0.17 builds `maker` and `translate-c` on demand. `ZigHelper` prepares
+each once on the execution platform. Package validation and translation
+copy the executable and compiler metadata into private writable caches.
+The seed contains no downloaded packages. Every unpack action still runs
+`zig fetch` and compares the pinned content hash. Recheck the cache
+layout in `build/rules/zig_helper.sh` when upgrading Zig.
 
 The cache check creates a new snapshot and output base per round. It
 compares the raw Debug C SDK (`//sdk:c`) with the optional Zig checkout
@@ -89,7 +115,7 @@ processes and libcpucycles timings from the JSON execution log. By default
 each build includes batch startup. `--server` reuses a server within a
 round and shuts it down before removing that round's output base. A warm
 server can reuse graph nodes without a disk action cache lookup.
-It disables disk and remote action caches. The one-round CI check asserts
+The one-round CI check asserts
 action reuse without a wall-clock threshold.
 
 Each round shifts the line numbers in `src/root.zig`, then adds
@@ -174,6 +200,29 @@ manifest is suitable only for local validation.
 The separate [Bazel workflow](../.github/workflows/bazel.yml) retains the
 checkout comparison, cache and offline checks. Keep the standalone probe
 until one validated release cycle completes.
+
+## Local check timings, 2026-12-20
+
+On Linux x86_64, `mise run check` took 33m50s to prime the cache.
+With prepared dependencies, system protoc and unchanged sources:
+
+| Runs | Wall times | Median |
+| --- | --- | --- |
+| Historical pre-push logs (`cee80de`, `92439dc`, `144f278`) | 44:01, 39:30, 39:05 | 39:30 |
+| Warm checkout with disk caching and Zig helper seeds | 11:03, 10:54, 10:50 | 10:54 |
+
+Each run executed 244 Bazel tests and all eight HTTP/2 edge cases.
+The warm runs reported 591, 591 and 593 disk hits. The cache occupied
+5.3 GiB. The historical runs used different revisions and uncontrolled
+initial cache states. On the median warm run, isolated raw and typed
+consumers took 233 s and 144 s; release verification took 179 s.
+
+In a separate local comparison with fresh output bases, batch mode,
+disk and remote caches disabled, `bazel test --config=safe
+--nocache_test_results //:raw_consumer //:typed_consumer
+//:official_proto_test` passed 3/3 on both versions. Wall time fell from
+205.70 s on `144f278` to 91.93 s with the changes. This single pair
+measures a subset of the CI workload, not hosted runner time.
 
 ## Local evidence, 2026-12-19
 
