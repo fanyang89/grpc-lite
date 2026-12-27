@@ -38,7 +38,7 @@ if (!status.ok()) {
 `<grpcpp/grpcpp.h>` 完整支持以下常用同步能力：
 
 - `grpc::Status`、标准状态码、`grpc::ClientContext` 与 `grpc::ServerContext`
-- `Channel` 与 `grpc::ChannelArguments`（含 `max_unary_calls`、`max_unary_request_bytes`、`max_streams`、`max_stream_buffer_bytes` 与 `max_response_header_list_size`）
+- `grpc::Channel` 和 `grpc::ChannelArguments` 支持配置初始离线模式、重连退避、压缩和日志。如需配置准入和响应头限制（`max_unary_calls`、`max_unary_request_bytes`、`max_streams`、`max_stream_buffer_bytes` 和 `max_response_header_list_size`），请使用底层 `grpc_lite::Channel` 和 `grpc_lite::ChannelOptions`。
 - 同步 Unary、Client Streaming、Server Streaming 与 Bidirectional 客户端 Stub 调用
 - 生成的嵌套 `Service` 基类，以及带双向有界背压的 `grpc::ServerReader<T>`、`grpc::ServerWriter<T>` 与 `grpc::ServerReaderWriter<W, R>`
 
