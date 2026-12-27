@@ -167,7 +167,11 @@ static void on_log(void *ctx, uint32_t level, grpc_lite_bytes_view msg) {
   fprintf(stderr, "[grpc level=%u] %.*s\n", level, (int)msg.size, (const char *)msg.data);
 }
 
-grpc_lite_logger logger = { .context = NULL, .callback = on_log };
+grpc_lite_logger logger = {
+    .struct_size = sizeof(grpc_lite_logger),
+    .user_data = NULL,
+    .log = on_log,
+};
 ```
 
 ### 2. Async global logger with lock-free level switching (`grpc.log`)
