@@ -3,7 +3,16 @@
 # Request the seed and binaries explicitly before checking the private cache.
 set -euo pipefail
 case ${1:?expected clear, openssl or mbedtls} in
-    clear) target=x86_64-linux-gnu; config=() ;;
+    clear)
+        # Match ARCH in build/rules/repositories.bzl.
+        arch=$(uname -m)
+        case "$arch" in
+            amd64|x86_64) target=x86_64-linux-gnu ;;
+            arm64|aarch64) target=aarch64-linux-gnu ;;
+            *) echo "Unsupported architecture: $arch" >&2; exit 2 ;;
+        esac
+        config=()
+        ;;
     openssl|mbedtls) target=native; config=("--config=$1") ;;
     *) exit 2 ;;
 esac
