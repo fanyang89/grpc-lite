@@ -3130,7 +3130,8 @@ fn receiveHttp2(impl: *Impl, input: []const u8) !void {
         return error.Http2ConnectionFailed;
     }
     processPending(impl);
-    if (impl.stopping_on_loop) return error.Http2ConnectionFailed;
+    // Recovery retires the current session without stopping the channel.
+    if (impl.stopping_on_loop or impl.connection_state == .closing) return error.Http2ConnectionFailed;
 }
 
 fn needsWriteWake(impl: *Impl) bool {
@@ -6092,6 +6093,31 @@ test "unary cancellation reset failure preserves cancellation outcome" {
     try std.testing.expectEqual(status.Code.cancelled, operation.response_code);
     try std.testing.expectEqual(@as(usize, 0), impl.deadline_heap.items.len);
     _ = impl.operations.remove(operation.stream_id);
+}
+
+test "read disarms when pending cancellation retires a reconnecting session" {
+    var host = [_:0]u8{'x'};
+    var owner: SerializedAllocator = undefined;
+    var impl: Impl = undefined;
+    initTestImpl(&impl, &owner, host[0..1 :0]);
+    impl.reconnect_options = .{ .allow_initial_offline = true };
+    impl.connection_state = .active;
+    defer impl.operations.deinit(impl.allocator);
+    try initializeSession(&impl);
+    const operation = try Operation.init(&impl, "/test.Cancel/Read", "", .{});
+    defer operation.deinit();
+    try submitOperation(&impl, operation);
+    operation.cancel_requested.store(true, .release);
+    impl.unary_cancel_pending.store(true, .release);
+    impl.test_observer.fail_cancellation_reset.store(true, .monotonic);
+
+    const settings = [_]u8{ 0, 0, 0, 4, 0, 0, 0, 0, 0 };
+    @memcpy(impl.read_buffer[0..settings.len], &settings);
+    const action = onRead(&impl, &impl.loop, undefined, undefined, undefined, settings.len);
+    try std.testing.expectEqual(xev.CallbackAction.disarm, action);
+    try std.testing.expect(!impl.read_active and !impl.stopping_on_loop);
+    try std.testing.expect(impl.reconnect_after_close and impl.session == null);
+    try std.testing.expectEqual(status.Code.cancelled, operation.response_code);
 }
 
 test "pre-submit stream deadline removes loop ownership" {
