@@ -38,7 +38,7 @@ if (!status.ok()) {
 `<grpcpp/grpcpp.h>` provides source-compatible coverage for common synchronous operations:
 
 - `grpc::Status`, canonical status codes, `grpc::ClientContext`, and `grpc::ServerContext`
-- `Channel` and `grpc::ChannelArguments` (`max_unary_calls`, `max_unary_request_bytes`, `max_streams`, `max_stream_buffer_bytes`, and `max_response_header_list_size`)
+- `grpc::Channel` and `grpc::ChannelArguments` for initial offline mode, reconnect backoff, compression, and logging. To configure admission and response header limits (`max_unary_calls`, `max_unary_request_bytes`, `max_streams`, `max_stream_buffer_bytes`, and `max_response_header_list_size`), use the low-level `grpc_lite::ChannelOptions` with `grpc_lite::Channel`.
 - Synchronous unary, client streaming, server streaming, and bidirectional client stub methods
 - Generated nested `Service` base classes paired with bounded-backpressure `grpc::ServerReader<T>`, `grpc::ServerWriter<T>`, and `grpc::ServerReaderWriter<W, R>`
 
