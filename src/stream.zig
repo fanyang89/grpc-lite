@@ -367,6 +367,12 @@ pub const ServerHandler = struct {
     on_writable: ?*const fn (?*anyopaque, ServerStream, *service.ServerContext) void = null,
     on_cancel: ?*const fn (?*anyopaque, ServerStream, *service.ServerContext) void = null,
     on_terminal: ?*const fn (?*anyopaque, ServerCallId, ServerTerminalReason) void = null,
+    /// Overrides the transport's streaming inbound limits for this method with
+    /// unary request bounds: payloads are capped at this value and inbound wire
+    /// buffering uses the matching unary wire bound. Outbound sends still use
+    /// `transport.stream_limits`. Intended for unary methods dispatched through
+    /// streaming callbacks.
+    max_request_size: ?usize = null,
 };
 
 test "buffer limits reject impossible bounded queues" {

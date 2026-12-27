@@ -191,6 +191,10 @@ pub const Server = struct {
             .on_remote_end = Method.onRemoteEnd,
             .on_writable = Method.onWritable,
             .on_terminal = Method.onTerminal,
+            .max_request_size = switch (method.handler) {
+                .unary => impl.max_unary_request_size,
+                .stream => null,
+            },
         });
     }
 

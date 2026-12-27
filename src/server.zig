@@ -3511,7 +3511,11 @@ fn startStreaming(session: *c.nghttp2_session, target: *Stream, handler: raw_str
     target.call_control = call_control;
     target.streaming = .{
         .handler = handler,
-        .decoder = frame.Decoder.initWithCompression(target.allocator, server.stream_limits.max_message_size, request_compression),
+        .decoder = frame.Decoder.initWithCompression(
+            target.allocator,
+            handler.max_request_size orelse server.stream_limits.max_message_size,
+            request_compression,
+        ),
         .context = context,
     };
     context_owned = false;
@@ -3547,14 +3551,25 @@ fn receiveStreamingData(target: *Stream, bytes: []const u8) bool {
     const active = target.streaming_active;
     server.unlock();
     if (!active) return false;
-    streaming.decoder.feedBounded(bytes, server.stream_limits.max_inbound_buffer_size) catch |err| {
+    if (target.request_too_large) return true;
+    const inbound_buffer_size = if (streaming.handler.max_request_size) |request_limit|
+        wireMessageLimit(request_limit)
+    else
+        server.stream_limits.max_inbound_buffer_size;
+    streaming.decoder.feedBounded(bytes, inbound_buffer_size) catch |err| {
+        if (err == error.BufferLimitExceeded and streaming.handler.max_request_size != null) {
+            target.request_too_large = true;
+            return true;
+        }
         switch (err) {
             error.BufferLimitExceeded => failStreaming(target, .resource_exhausted, "request message too large"),
             else => failStreaming(target, .invalid_argument, "malformed streaming request"),
         }
         return false;
     };
-    deliverStreamingMessages(target);
+    // Like raw unary, drain the request before reporting an oversized frame.
+    // An early failure reset can otherwise override the status on the peer.
+    if (streaming.handler.max_request_size == null) deliverStreamingMessages(target);
     return true;
 }
 
@@ -3618,6 +3633,10 @@ fn receiveStreamingEnd(target: *Stream) void {
     const streaming = &(target.streaming orelse return);
     if (streaming.remote_end_received) return;
     streaming.remote_end_received = true;
+    if (target.request_too_large) {
+        failStreaming(target, .resource_exhausted, "request message too large");
+        return;
+    }
     deliverStreamingMessages(target);
 }
 

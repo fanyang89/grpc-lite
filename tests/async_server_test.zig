@@ -289,6 +289,86 @@ test "unary cardinality and handler failures produce final status" {
     }
 }
 
+test "task unary honors max_request_size independently of streaming limits" {
+    const runtime = try zio.Runtime.init(allocator, .{});
+    defer runtime.deinit();
+    const io = runtime.io();
+    const SmallResponse = struct {
+        fn invoke(_: ?*anyopaque, alloc: std.mem.Allocator, _: std.Io, _: *grpc.ServerContext, _: []const u8) !grpc.UnaryResponse {
+            return grpc.UnaryResponse.ok(alloc, "ok");
+        }
+    };
+    const stream_request: [64]u8 = @splat('s');
+    const StreamHandler = struct {
+        fn invoke(_: ?*anyopaque, call: *rpc.ServerCall) !void {
+            const expected: [64]u8 = @splat('s');
+            while (try call.receive(allocator)) |value| {
+                var message = value;
+                defer message.deinit();
+                try std.testing.expectEqualStrings(&expected, message.payload);
+            }
+            try call.finish(.ok, &.{});
+        }
+    };
+    var server = try rpc.Server.init(allocator, io, .{ .transport = .{
+        .max_request_size = 256,
+        .initial_stream_window_size = 128,
+        .stream_limits = .{ .max_message_size = 64, .max_inbound_buffer_size = 128, .max_outbound_buffer_size = 128 },
+    } });
+    defer server.deinit();
+    try server.registerUnary(method, .{ .invoke_fn = SmallResponse.invoke });
+    try server.registerStream("/test.Task/Stream", .{ .invoke_fn = StreamHandler.invoke });
+    try server.start();
+    var buffer: [32]u8 = undefined;
+    var client = try rpc.Client.init(allocator, io, try targetFor(&server, &buffer), .{});
+    defer client.deinit();
+
+    const unary_request: [200]u8 = @splat('u');
+    // Larger than both stream_limits.max_message_size and max_inbound_buffer_size.
+    var accepted = try client.callUnary(allocator, method, &unary_request, .{});
+    defer accepted.deinit();
+    try std.testing.expect(accepted.status.isOk());
+    try std.testing.expectEqualStrings("ok", accepted.payload);
+
+    // Compressed requests decompress against max_request_size, not streaming limits.
+    const compressed_request: [200]u8 = @splat('c');
+    var compressed = try client.callUnary(allocator, method, &compressed_request, .{ .request_compression = .gzip });
+    defer compressed.deinit();
+    try std.testing.expect(compressed.status.isOk());
+    try std.testing.expectEqualStrings("ok", compressed.payload);
+
+    const oversized_request: [257]u8 = @splat('o');
+    inline for ([_]grpc.Compression{ .identity, .gzip }) |compression| {
+        var oversized = try client.callUnary(allocator, method, &oversized_request, .{ .request_compression = compression });
+        defer oversized.deinit();
+        try std.testing.expectEqual(grpc.StatusCode.resource_exhausted, oversized.status.code);
+    }
+
+    const over_wire_limit: [2048]u8 = @splat('x');
+    var rejected = try client.callUnary(allocator, method, &over_wire_limit, .{});
+    defer rejected.deinit();
+    try std.testing.expectEqual(grpc.StatusCode.resource_exhausted, rejected.status.code);
+
+    // Streaming still uses transport.stream_limits.max_message_size.
+    {
+        var stream = try client.openStream(allocator, "/test.Task/Stream", .{});
+        defer stream.deinit();
+        try stream.send(&stream_request, .{});
+        try stream.closeSend();
+        var result = try stream.finish(allocator);
+        defer result.deinit();
+        try std.testing.expect(result.status.isOk());
+    }
+    {
+        const oversized_stream: [65]u8 = @splat('t');
+        // Send the frame and END_STREAM together so rejection cannot race a
+        // separate closeSend. The server still uses its streaming registration.
+        var result = try client.callUnary(allocator, "/test.Task/Stream", &oversized_stream, .{});
+        defer result.deinit();
+        try std.testing.expectEqual(grpc.StatusCode.resource_exhausted, result.status.code);
+    }
+}
+
 test "task server construction and registration clean up every allocation failure" {
     const runtime = try zio.Runtime.init(allocator, .{});
     defer runtime.deinit();
