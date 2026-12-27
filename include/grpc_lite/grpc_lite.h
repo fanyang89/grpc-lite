@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 #define GRPC_LITE_ABI_MAJOR 1u
-#define GRPC_LITE_ABI_MINOR 9u
+#define GRPC_LITE_ABI_MINOR 10u
 #define GRPC_LITE_ABI_VERSION \
   ((GRPC_LITE_ABI_MAJOR << 16) | GRPC_LITE_ABI_MINOR)
 
@@ -46,6 +46,7 @@ typedef struct grpc_lite_runtime grpc_lite_runtime;
 typedef struct grpc_lite_metadata grpc_lite_metadata;
 typedef struct grpc_lite_channel grpc_lite_channel;
 typedef struct grpc_lite_unary_result grpc_lite_unary_result;
+typedef struct grpc_lite_cancellation grpc_lite_cancellation;
 typedef struct grpc_lite_metadata_view grpc_lite_metadata_view;
 typedef struct grpc_lite_client_stream grpc_lite_client_stream;
 typedef struct grpc_lite_server grpc_lite_server;
@@ -328,12 +329,34 @@ void grpc_lite_channel_wait(grpc_lite_channel *channel);
  */
 void grpc_lite_channel_destroy(grpc_lite_channel *channel);
 
+/*
+ * Single-use unary cancellation source. cancel() is thread-safe and
+ * nonblocking; destroy() releases handle ownership without cancelling, and the
+ * handle must stay alive until calls that may bind to it have returned. NULL is
+ * accepted by cancel() and destroy().
+ */
+grpc_lite_error grpc_lite_cancellation_create(
+    grpc_lite_cancellation **out_cancellation);
+void grpc_lite_cancellation_cancel(grpc_lite_cancellation *cancellation);
+void grpc_lite_cancellation_destroy(grpc_lite_cancellation *cancellation);
+
 /* Blocks until the RPC completes. RPC failures are stored in out_result. */
 grpc_lite_error grpc_lite_channel_call_unary(
     grpc_lite_channel *channel,
     grpc_lite_bytes_view full_method_path,
     grpc_lite_bytes_view request,
     const grpc_lite_unary_options *options,
+    grpc_lite_unary_result **out_result);
+/*
+ * Same as grpc_lite_channel_call_unary, with an optional single-use
+ * cancellation source. A NULL cancellation handle leaves the call uncancellable.
+ */
+grpc_lite_error grpc_lite_channel_call_unary_with_cancellation(
+    grpc_lite_channel *channel,
+    grpc_lite_bytes_view full_method_path,
+    grpc_lite_bytes_view request,
+    const grpc_lite_unary_options *options,
+    grpc_lite_cancellation *cancellation,
     grpc_lite_unary_result **out_result);
 void grpc_lite_unary_result_destroy(grpc_lite_unary_result *result);
 int32_t grpc_lite_unary_result_status_code(const grpc_lite_unary_result *result);

@@ -33,7 +33,11 @@ comptime {
     @export(&c_api.grpc_lite_channel_get_operational_stats, .{ .name = "grpc_lite_channel_get_operational_stats" });
     @export(&c_api.grpc_lite_channel_wait, .{ .name = "grpc_lite_channel_wait" });
     @export(&c_api.grpc_lite_channel_destroy, .{ .name = "grpc_lite_channel_destroy" });
+    @export(&c_api.grpc_lite_cancellation_create, .{ .name = "grpc_lite_cancellation_create" });
+    @export(&c_api.grpc_lite_cancellation_cancel, .{ .name = "grpc_lite_cancellation_cancel" });
+    @export(&c_api.grpc_lite_cancellation_destroy, .{ .name = "grpc_lite_cancellation_destroy" });
     @export(&c_api.grpc_lite_channel_call_unary, .{ .name = "grpc_lite_channel_call_unary" });
+    @export(&c_api.grpc_lite_channel_call_unary_with_cancellation, .{ .name = "grpc_lite_channel_call_unary_with_cancellation" });
     @export(&c_api.grpc_lite_channel_open_stream, .{ .name = "grpc_lite_channel_open_stream" });
     @export(&c_api.grpc_lite_client_stream_send, .{ .name = "grpc_lite_client_stream_send" });
     @export(&c_api.grpc_lite_client_stream_close_send, .{ .name = "grpc_lite_client_stream_close_send" });

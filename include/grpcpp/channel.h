@@ -8,8 +8,10 @@
 #include <grpcpp/security/credentials.h>
 #include <grpcpp/support/status.h>
 
+
 #include <memory>
 #include <string>
+#include <utility>
 
 namespace grpc {
 
@@ -28,6 +30,25 @@ class ChannelInterface {
   }
 };
 
+namespace internal {
+
+class UnaryCallCancellation final : public CancellationTarget {
+ public:
+  UnaryCallCancellation() {
+    available_ = grpc_lite::Cancellation::Create(&cancellation_).ok();
+  }
+
+  void Cancel() noexcept override { cancellation_.Cancel(); }
+  bool available() const { return available_; }
+  grpc_lite::Cancellation* native() { return &cancellation_; }
+
+ private:
+  grpc_lite::Cancellation cancellation_;
+  bool available_ = false;
+};
+
+}  // namespace internal
+
 class Channel final : public ChannelInterface,
                       public std::enable_shared_from_this<Channel> {
  public:
@@ -45,23 +66,64 @@ class Channel final : public ChannelInterface,
     if (context == nullptr || response == nullptr) {
       return {StatusCode::INVALID_ARGUMENT, "null unary call argument"};
     }
-    auto state = OpenRawStream(method, context);
-    Status status = state->SendAndClose(request);
-    std::string payload;
-    const bool has_response = status.ok() && state->Read(&payload);
-    std::string extra_payload;
-    const bool has_extra_response = status.ok() && state->Read(&extra_payload);
-    if (has_extra_response) state->Cancel();
-    status = state->Finish();
-    if (has_extra_response) {
-      return {StatusCode::INTERNAL, "unary call returned multiple responses"};
+
+    auto cancellation = std::make_shared<internal::UnaryCallCancellation>();
+    if (!cancellation->available()) {
+      const Status status{StatusCode::RESOURCE_EXHAUSTED,
+                          "failed to create unary cancellation"};
+      context->CompleteCall(cancellation.get(), {}, {});
+      return status;
     }
+    if (!context->RegisterCancellation(cancellation)) {
+      context->CompleteCall(cancellation.get(), {}, {});
+      return {StatusCode::CANCELLED, "call cancelled before start"};
+    }
+
+    grpc_lite::Metadata metadata;
+    grpc_lite::Error error = grpc_lite::Metadata::Create(&metadata);
+    if (!error.ok()) {
+      const Status status = internal::ErrorStatus(error);
+      context->CompleteCall(cancellation.get(), {}, {});
+      return status;
+    }
+    for (const auto& entry : context->metadata_) {
+      error = metadata.Add(entry.first, entry.second);
+      if (!error.ok()) {
+        const Status status = internal::ErrorStatus(error);
+        context->CompleteCall(cancellation.get(), {}, {});
+        return status;
+      }
+    }
+
+    grpc_lite::UnaryCallOptions options;
+    options.metadata = &metadata;
+    options.request_compression = compression_;
+    context->ApplyDeadline(options);
+
+    grpc_lite::UnaryCallResult result;
+    error = channel_.CallUnary(method, request, options, &result,
+                               cancellation->native());
+    if (!error.ok()) {
+      const Status status = internal::ErrorStatus(error);
+      context->CompleteCall(cancellation.get(), {}, {});
+      return status;
+    }
+
+    ClientContext::MetadataMap initial_metadata;
+    for (const auto& entry : result.initial_metadata) {
+      initial_metadata.emplace(entry.first, entry.second);
+    }
+    ClientContext::MetadataMap trailing_metadata;
+    for (const auto& entry : result.trailing_metadata) {
+      trailing_metadata.emplace(entry.first, entry.second);
+    }
+    context->CompleteCall(cancellation.get(), std::move(initial_metadata),
+                          std::move(trailing_metadata));
+
+    Status status = internal::NativeStatus(std::move(result.status));
     if (!status.ok()) return status;
-    if (!has_response) {
-      return {StatusCode::INTERNAL, "unary response is missing"};
-    }
-    *response = std::move(payload);
-    return {};
+    *response = std::move(result.payload);
+    return status;
   }
 
   std::shared_ptr<internal::BlockingCallState> OpenRawStream(

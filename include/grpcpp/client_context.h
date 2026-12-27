@@ -3,6 +3,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -92,6 +94,34 @@ class ClientContext {
  private:
   friend class Channel;
   friend class internal::BlockingCallState;
+
+  template <typename Options>
+  void ApplyDeadline(Options& options) const {
+    if (has_deadline_) {
+      const long double now = std::chrono::duration<long double>(
+                                  std::chrono::system_clock::now()
+                                      .time_since_epoch())
+                                  .count();
+      long double seconds = deadline_seconds_ - now;
+      if (deadline_extreme_ < 0) {
+        seconds = -1;
+      } else if (deadline_extreme_ > 0) {
+        seconds = std::numeric_limits<long double>::infinity();
+      }
+      const long double maximum =
+          static_cast<long double>(std::numeric_limits<std::uint64_t>::max()) /
+          1000000000.0L;
+      options.has_timeout = true;
+      if (seconds <= 0) {
+        options.timeout_ns = 0;
+      } else if (seconds >= maximum) {
+        options.timeout_ns = std::numeric_limits<std::uint64_t>::max();
+      } else {
+        options.timeout_ns =
+            static_cast<std::uint64_t>(seconds * 1000000000.0L);
+      }
+    }
+  }
 
   bool RegisterCancellation(
       const std::shared_ptr<internal::CancellationTarget>& target) {

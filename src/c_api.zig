@@ -13,7 +13,7 @@ const Status = @import("status.zig").Status;
 const version = @import("version.zig");
 
 pub const abi_major: u16 = 1;
-pub const abi_minor: u16 = 9;
+pub const abi_minor: u16 = 10;
 
 pub const Error = enum(i32) {
     ok = 0,
@@ -58,6 +58,7 @@ pub const RuntimeHandle = opaque {};
 pub const MetadataHandle = opaque {};
 pub const ChannelHandle = opaque {};
 pub const UnaryResultHandle = opaque {};
+pub const CancellationHandle = opaque {};
 pub const MetadataViewHandle = opaque {};
 pub const ClientStreamHandle = opaque {};
 pub const ServerHandle = opaque {};
@@ -213,6 +214,7 @@ const MetadataStorage = struct {
 
 const ChannelStorage = struct { value: channel.Channel };
 const UnaryResultStorage = struct { value: call.Result };
+const CancellationStorage = struct { value: call.Cancellation };
 const ClientStreamStorage = struct {
     callbacks: ClientStreamCallbacks,
     value: raw_stream.ClientStream,
@@ -601,6 +603,31 @@ pub fn grpc_lite_channel_destroy(channel_handle: ?*ChannelHandle) callconv(.c) v
     allocator.destroy(storage);
 }
 
+pub fn grpc_lite_cancellation_create(
+    out_cancellation: ?*?*CancellationHandle,
+) callconv(.c) Error {
+    const output = out_cancellation orelse return .invalid_argument;
+    output.* = null;
+    const storage = allocator.create(CancellationStorage) catch return .out_of_memory;
+    // Error is a C status enum, not a Zig error union: errdefer would not run.
+    defer if (output.* == null) allocator.destroy(storage);
+    storage.value = call.Cancellation.init(allocator) catch return .out_of_memory;
+    output.* = @ptrCast(storage);
+    return .ok;
+}
+
+pub fn grpc_lite_cancellation_cancel(cancellation_handle: ?*CancellationHandle) callconv(.c) void {
+    const handle = cancellation_handle orelse return;
+    cancellationStorage(handle).value.cancel();
+}
+
+pub fn grpc_lite_cancellation_destroy(cancellation_handle: ?*CancellationHandle) callconv(.c) void {
+    const handle = cancellation_handle orelse return;
+    const storage = cancellationStorage(handle);
+    storage.value.deinit();
+    allocator.destroy(storage);
+}
+
 pub fn grpc_lite_channel_call_unary(
     channel_handle: ?*ChannelHandle,
     full_method_path: BytesView,
@@ -608,12 +635,37 @@ pub fn grpc_lite_channel_call_unary(
     options_pointer: ?*const UnaryOptions,
     out_result: ?*?*UnaryResultHandle,
 ) callconv(.c) Error {
+    return callUnary(channel_handle, full_method_path, request, options_pointer, null, out_result);
+}
+
+pub fn grpc_lite_channel_call_unary_with_cancellation(
+    channel_handle: ?*ChannelHandle,
+    full_method_path: BytesView,
+    request: BytesView,
+    options_pointer: ?*const UnaryOptions,
+    cancellation_handle: ?*CancellationHandle,
+    out_result: ?*?*UnaryResultHandle,
+) callconv(.c) Error {
+    return callUnary(channel_handle, full_method_path, request, options_pointer, cancellation_handle, out_result);
+}
+
+fn callUnary(
+    channel_handle: ?*ChannelHandle,
+    full_method_path: BytesView,
+    request: BytesView,
+    options_pointer: ?*const UnaryOptions,
+    cancellation_handle: ?*CancellationHandle,
+    out_result: ?*?*UnaryResultHandle,
+) Error {
     const output = out_result orelse return .invalid_argument;
     output.* = null;
     const handle = channel_handle orelse return .invalid_argument;
     const method = bytes(full_method_path) orelse return .invalid_argument;
     const request_bytes = bytes(request) orelse return .invalid_argument;
-    const options = parseUnaryOptions(options_pointer) orelse return .invalid_argument;
+    var options = parseUnaryOptions(options_pointer) orelse return .invalid_argument;
+    if (cancellation_handle) |cancellation| {
+        options.cancellation = &cancellationStorage(cancellation).value;
+    }
 
     const rpc_allocator = rpcAllocator();
     const storage = rpc_allocator.create(UnaryResultStorage) catch return .out_of_memory;
@@ -631,6 +683,7 @@ pub fn grpc_lite_channel_call_unary(
         return switch (err) {
             error.OutOfMemory => .out_of_memory,
             error.UnaryRequestSizeOverflow => .out_of_range,
+            error.CancellationAlreadyUsed => .invalid_state,
             error.InvalidMethodPath, error.InvalidMaxResponseSize, error.InvalidMetadataKey, error.InvalidMetadataValue => .invalid_argument,
             else => .internal,
         };
@@ -1253,6 +1306,10 @@ fn unaryResultStorageConst(handle: *const UnaryResultHandle) *const UnaryResultS
     return @ptrCast(@alignCast(handle));
 }
 
+fn cancellationStorage(handle: *CancellationHandle) *CancellationStorage {
+    return @ptrCast(@alignCast(handle));
+}
+
 fn resultMetadata(result: *const UnaryResultStorage, trailing: u32) *const metadata.Metadata {
     return if (trailing == 0) &result.value.initial_metadata else &result.value.trailing_metadata;
 }
@@ -1812,6 +1869,62 @@ test "C unary ABI validates handles and extensible options" {
     options = .{};
     options.request_compression = 2;
     try std.testing.expectEqual(null, parseUnaryOptions(&options));
+}
+
+test "C cancellation handles validate and cancel queued unary calls" {
+    try std.testing.expectEqual(Error.invalid_argument, grpc_lite_cancellation_create(null));
+    var cancellation: ?*CancellationHandle = @ptrFromInt(1);
+    try std.testing.expectEqual(Error.ok, grpc_lite_cancellation_create(&cancellation));
+    try std.testing.expect(cancellation != null);
+    defer grpc_lite_cancellation_destroy(cancellation);
+    grpc_lite_cancellation_cancel(null);
+    grpc_lite_cancellation_destroy(null);
+
+    var result_handle: ?*UnaryResultHandle = @ptrFromInt(1);
+    try std.testing.expectEqual(
+        Error.invalid_argument,
+        grpc_lite_channel_call_unary_with_cancellation(
+            null,
+            view("/test.Cancel/Unary"),
+            view("request"),
+            null,
+            cancellation,
+            &result_handle,
+        ),
+    );
+    try std.testing.expectEqual(null, result_handle);
+
+    var storage: ChannelStorage = .{ .value = try channel.Channel.init(
+        std.testing.allocator,
+        "127.0.0.1:1",
+        .{ .reconnect = .{
+            .allow_initial_offline = true,
+            .initial_backoff_ns = std.time.ns_per_s,
+            .max_backoff_ns = std.time.ns_per_s,
+            .jitter_percent = 0,
+        } },
+    ) };
+    defer storage.value.deinit();
+    const handle: *ChannelHandle = @ptrCast(&storage);
+    var options: UnaryOptions = .{ .has_timeout = 1, .timeout_ns = 5 * std.time.ns_per_s };
+    grpc_lite_cancellation_cancel(cancellation);
+    var result: ?*UnaryResultHandle = null;
+    try std.testing.expectEqual(
+        Error.ok,
+        grpc_lite_channel_call_unary_with_cancellation(
+            handle,
+            view("/test.Cancel/Unary"),
+            view("request"),
+            &options,
+            cancellation,
+            &result,
+        ),
+    );
+    defer grpc_lite_unary_result_destroy(result);
+    try std.testing.expectEqual(@as(i32, 1), grpc_lite_unary_result_status_code(result));
+    var stats: UnaryAdmissionStats = .{};
+    try std.testing.expectEqual(Error.ok, grpc_lite_channel_get_unary_admission_stats(handle, &stats));
+    try std.testing.expectEqualDeep(UnaryAdmissionStats{}, stats);
 }
 
 test "C unary result exposes owned response data" {

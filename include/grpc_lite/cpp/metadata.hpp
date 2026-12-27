@@ -78,6 +78,7 @@ class Metadata {
   }
 
  private:
+  friend class Channel;
   friend class ClientStream;
   friend class ServerCall;
   explicit Metadata(grpc_lite_metadata* metadata) : metadata_(metadata) {}
