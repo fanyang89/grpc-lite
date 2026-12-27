@@ -21,7 +21,7 @@ grpc-lite 支持 **Linux x86_64 与 ARM64**。传输层在首次使用时探测 
 | --- | --- | --- |
 | Unary、客户端流、服务端流、双向流 | 支持 | 原生 Zig、类型化 Zig、`std.Io` 任务接口及精选同步 C++ 接口 |
 | Metadata、Deadlines、`gzip` / `identity`、优雅关闭 | 支持 | 保留百分号编码的 UTF-8 状态消息；接受补齐、未补齐及逗号拼接的 `-bin` 元数据 |
-| 显式取消 | 支持（Zig 与流式） | Zig 原生与类型化 Unary 调用使用 `Cancellation`；流式调用使用 `cancel()`；原生 C Unary 接口无取消参数 |
+| 显式取消 | 支持 | Zig Unary 调用使用 `Cancellation`，流式调用使用 `cancel()`。C ABI 1.10 新增 `grpc_lite_channel_call_unary_with_cancellation`，同步 C++ 调用使用 `ClientContext::TryCancel()`。 |
 | TLS 1.2+ 与强制 ALPN `h2` | 仅原生 Zig | 可选系统 OpenSSL（3.5+ / 4.x）或固定版本 mbedTLS（`3.6.6`），需显式提供 PEM 根证书 |
 | mTLS | 仅原生 Zig | 客户端 PEM 身份与服务端强制客户端证书校验，使用显式可信 CA |
 | 转译 C 发布包 | Linux x86_64 / ARM64 明文 | 使用方无需安装 Zig；该发布包仅支持明文 |

@@ -1,6 +1,7 @@
 #ifndef GRPC_LITE_CPP_CHANNEL_HPP
 #define GRPC_LITE_CPP_CHANNEL_HPP
 
+#include <grpc_lite/cpp/metadata.hpp>
 #include <grpc_lite/cpp/runtime.hpp>
 
 #include <cstdint>
@@ -80,6 +81,62 @@ struct ChannelOperationalStats {
 
 class ClientStream;
 
+// Single-use unary cancellation source. Cancel() is thread-safe and nonblocking.
+class Cancellation {
+ public:
+  Cancellation() = default;
+  ~Cancellation() {
+    if (cancellation_ != nullptr) grpc_lite_cancellation_destroy(cancellation_);
+  }
+  Cancellation(const Cancellation&) = delete;
+  Cancellation& operator=(const Cancellation&) = delete;
+  Cancellation(Cancellation&& other) noexcept
+      : cancellation_(std::exchange(other.cancellation_, nullptr)) {}
+  Cancellation& operator=(Cancellation&& other) noexcept {
+    if (this != &other) {
+      if (cancellation_ != nullptr) grpc_lite_cancellation_destroy(cancellation_);
+      cancellation_ = std::exchange(other.cancellation_, nullptr);
+    }
+    return *this;
+  }
+
+  static Error Create(Cancellation* out) {
+    if (out == nullptr) return Error(ErrorCode::InvalidArgument);
+    grpc_lite_cancellation* cancellation = nullptr;
+    const Error error(grpc_lite_cancellation_create(&cancellation));
+    if (!error.ok()) return error;
+    *out = Cancellation(cancellation);
+    return {};
+  }
+
+  void Cancel() noexcept {
+    if (cancellation_ != nullptr) grpc_lite_cancellation_cancel(cancellation_);
+  }
+
+ private:
+  friend class Channel;
+  explicit Cancellation(grpc_lite_cancellation* cancellation)
+      : cancellation_(cancellation) {}
+
+  grpc_lite_cancellation* cancellation_ = nullptr;
+};
+
+struct UnaryCallOptions {
+  const Metadata* metadata = nullptr;
+  bool has_timeout = false;
+  std::uint64_t timeout_ns = 0;
+  Compression request_compression = Compression::Identity;
+  std::uint64_t max_response_size = UINT64_C(4194304);
+};
+
+struct UnaryCallResult {
+  Status status;
+  std::string payload;
+  Compression response_compression = Compression::Identity;
+  MetadataEntries initial_metadata;
+  MetadataEntries trailing_metadata;
+};
+
 class Channel {
  public:
   Channel() = default;
@@ -131,6 +188,61 @@ class Channel {
         &c_options, &channel));
     if (!error.ok()) return error;
     *out = Channel(channel, std::move(logger));
+    return {};
+  }
+
+  Error CallUnary(const std::string& method, const std::string& request,
+                  const UnaryCallOptions& options, UnaryCallResult* out,
+                  Cancellation* cancellation = nullptr) const {
+    if (out == nullptr) return Error(ErrorCode::InvalidArgument);
+    *out = {};
+    grpc_lite_unary_options c_options = GRPC_LITE_UNARY_OPTIONS_INIT;
+    c_options.metadata =
+        options.metadata == nullptr ? nullptr : options.metadata->metadata_;
+    c_options.has_timeout = options.has_timeout ? 1 : 0;
+    c_options.timeout_ns = options.timeout_ns;
+    c_options.request_compression =
+        static_cast<std::uint32_t>(options.request_compression);
+    c_options.max_response_size = options.max_response_size;
+    grpc_lite_unary_result* result = nullptr;
+    Error error = cancellation == nullptr
+                      ? Error(grpc_lite_channel_call_unary(
+                            channel_, internal::Bytes(method),
+                            internal::Bytes(request), &c_options, &result))
+                      : Error(grpc_lite_channel_call_unary_with_cancellation(
+                            channel_, internal::Bytes(method),
+                            internal::Bytes(request), &c_options,
+                            cancellation->cancellation_, &result));
+    if (!error.ok()) return error;
+    if (result == nullptr) return Error(ErrorCode::Internal);
+    struct ResultOwner {
+      grpc_lite_unary_result* value;
+      ~ResultOwner() { grpc_lite_unary_result_destroy(value); }
+    } owner{result};
+
+    out->status = Status(
+        static_cast<StatusCode>(grpc_lite_unary_result_status_code(result)),
+        internal::CopyBytes(grpc_lite_unary_result_status_message(result)));
+    out->payload =
+        internal::CopyBytes(grpc_lite_unary_result_payload(result));
+    out->response_compression = static_cast<Compression>(
+        grpc_lite_unary_result_response_compression(result));
+    for (uint32_t trailing = 0; trailing <= 1; ++trailing) {
+      MetadataEntries* entries =
+          trailing == 0 ? &out->initial_metadata : &out->trailing_metadata;
+      const std::size_t count =
+          grpc_lite_unary_result_metadata_count(result, trailing);
+      entries->reserve(count);
+      for (std::size_t index = 0; index < count; ++index) {
+        grpc_lite_metadata_entry_view entry{};
+        if (grpc_lite_unary_result_metadata_at(result, trailing, index,
+                                               &entry) != GRPC_LITE_OK) {
+          break;
+        }
+        entries->emplace_back(internal::CopyBytes(entry.key),
+                              internal::CopyBytes(entry.value));
+      }
+    }
     return {};
   }
 

@@ -59,6 +59,7 @@ Keep three lifetime rules in mind when using the C API:
 
 - Check **both** the C return code and the gRPC status code.
 - Destroy every allocated handle and result via its `*_destroy` function; response byte views borrow from `result`, so copy or decode them before `grpc_lite_unary_result_destroy`.
+- For cancellable unary calls (ABI 1.10), create a single-use handle with `grpc_lite_cancellation_create` and pass it to `grpc_lite_channel_call_unary_with_cancellation`. Another thread can call `grpc_lite_cancellation_cancel`. Destroy the handle with `grpc_lite_cancellation_destroy` after the call and all cancellation attempts return. The original `grpc_lite_channel_call_unary` remains unchanged.
 - When targeting a hostname rather than an IP literal, initialize `grpc_lite_runtime` before spawning other application threads and keep it alive until every dependent handle is destroyed.
 
 ## 2. Versioned C ABI rules

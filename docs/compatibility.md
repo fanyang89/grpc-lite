@@ -21,7 +21,7 @@ grpc-lite supports **Linux x86_64 and ARM64**. The transport probes `io_uring` o
 | --- | --- | --- |
 | Unary, client streaming, server streaming, bidirectional streaming | Supported | Raw Zig, typed Zig, `std.Io` task APIs, and curated synchronous C++ API |
 | Metadata, deadlines, `gzip` / `identity`, graceful drain | Supported | Preserves percent-encoded UTF-8 status messages; accepts padded, unpadded, and comma-joined `-bin` values |
-| Explicit cancellation | Supported (Zig & streaming) | Raw and typed Zig unary calls use `Cancellation`; streams use `cancel()`; the raw C unary API has no cancellation parameter |
+| Explicit cancellation | Supported | Zig unary calls use `Cancellation`; streams use `cancel()`. C ABI 1.10 adds `grpc_lite_channel_call_unary_with_cancellation`; synchronous C++ calls use `ClientContext::TryCancel()`. |
 | TLS 1.2+ with mandatory ALPN `h2` | Native Zig only | Optional system OpenSSL (3.5+ / 4.x) or pinned mbedTLS (`3.6.6`); explicit PEM roots required |
 | mTLS | Native Zig only | Client PEM identity and server-required client verification with explicit trusted CAs |
 | Transpiled-C release bundles | Linux x86_64 / ARM64 cleartext | No-Zig consumers; cleartext transport only |

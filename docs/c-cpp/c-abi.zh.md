@@ -59,6 +59,7 @@ cc main.c \
 
 - 请**同时**检查 C API 返回码与 gRPC 状态码。
 - 所有由库分配的句柄与结果对象都必须调用对应的 `*_destroy` 函数释放；响应视图借用自 `result`，必须在调用 `grpc_lite_unary_result_destroy` 前完成拷贝或解码。
+- 如需取消 Unary 调用（ABI 1.10），请用 `grpc_lite_cancellation_create` 创建一次性句柄，传给 `grpc_lite_channel_call_unary_with_cancellation`。其他线程可调用 `grpc_lite_cancellation_cancel`。等调用和所有取消操作返回后，再用 `grpc_lite_cancellation_destroy` 释放句柄。原有 `grpc_lite_channel_call_unary` 保持不变。
 - 若连接主机名而非 IP 字面量，请在创建任何应用线程前初始化 `grpc_lite_runtime`，并保持其存活至所有依赖句柄销毁完毕。
 
 ## 2. 版本化 C ABI 兼容规则

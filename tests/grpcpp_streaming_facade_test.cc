@@ -42,6 +42,7 @@ struct ServerState {
   int hanging_cancelled = 0;
   std::atomic<bool> request_metadata_ok{false};
   std::atomic<bool> request_gzip{false};
+  std::atomic<bool> unary_request_gzip{false};
 };
 
 void WaitFor(std::condition_variable& changed, std::mutex& mutex,
@@ -104,17 +105,25 @@ int main() {
 
   grpc_lite::ServerStreamCallbacks unary_callbacks;
   unary_callbacks.on_message =
-      [](grpc_lite::ServerStream&, const grpc_lite::ServerContext&,
-         std::string, grpc_lite::Compression) noexcept {
+      [&server_state](grpc_lite::ServerStream&,
+                      const grpc_lite::ServerContext&, std::string request,
+                      grpc_lite::Compression compression) noexcept {
+        if (request == "request" &&
+            compression == grpc_lite::Compression::Gzip) {
+          server_state.unary_request_gzip.store(true,
+                                                 std::memory_order_relaxed);
+        }
         return grpc_lite::ReceiveAction::Continue;
       };
   unary_callbacks.on_remote_end =
-      [](grpc_lite::ServerStream& stream,
-         const grpc_lite::ServerContext&) noexcept {
+      [&initial_metadata, &trailing_metadata](
+          grpc_lite::ServerStream& stream,
+          const grpc_lite::ServerContext&) noexcept {
         grpc_lite::ServerCall call;
         assert(stream.Retain(&call).ok());
+        assert(call.SendInitialMetadata(&initial_metadata).ok());
         assert(call.Send("request response").ok());
-        assert(call.Finish({}).ok());
+        assert(call.Finish({}, &trailing_metadata).ok());
       };
   assert(server.RegisterStream("/test.Facade/Unary", {},
                                std::move(unary_callbacks))
@@ -175,9 +184,9 @@ int main() {
                                    std::string_view) noexcept {
     log_count.fetch_add(1, std::memory_order_relaxed);
   });
+  const std::string target = "127.0.0.1:" + std::to_string(port);
   auto channel = grpc::CreateCustomChannel(
-      "127.0.0.1:" + std::to_string(port),
-      grpc::InsecureChannelCredentials(), arguments);
+      target, grpc::InsecureChannelCredentials(), arguments);
 
   grpc::ClientContext stream_context;
   stream_context.AddMetadata("x-client", "value");
@@ -202,12 +211,24 @@ int main() {
   assert(server_state.request_metadata_ok.load(std::memory_order_relaxed));
   assert(server_state.request_gzip.load(std::memory_order_relaxed));
 
+  grpc::ClientContext unary_context;
+  unary_context.AddMetadata("x-client", "value");
+  std::string raw_response = "unchanged";
+  grpc::Status status = channel->CallUnary(
+      "/test.Facade/Unary", &unary_context, "request", &raw_response);
+  assert(status.ok());
+  assert(raw_response == "request response");
+  assert(server_state.unary_request_gzip.load(std::memory_order_relaxed));
+  assert(unary_context.GetServerInitialMetadata().find("x-initial")->second ==
+         "header");
+  assert(unary_context.GetServerTrailingMetadata().find("x-trailing")->second ==
+         "trailer");
+
   grpc::ClientContext pre_cancelled;
   pre_cancelled.TryCancel();
-  std::string raw_response = "unchanged";
-  grpc::Status status = channel->CallUnary("/test.Facade/Unary",
-                                           &pre_cancelled, "request",
-                                           &raw_response);
+  raw_response = "unchanged";
+  status = channel->CallUnary("/test.Facade/Unary", &pre_cancelled, "request",
+                              &raw_response);
   assert(status.error_code() == grpc::StatusCode::CANCELLED);
   assert(raw_response == "unchanged");
 
@@ -250,6 +271,42 @@ int main() {
   status = channel->CallUnary("/test.Facade/Hang", &deadline_context,
                               "request", &raw_response);
   assert(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+  assert(raw_response == "unchanged");
+
+
+
+  grpc::ChannelArguments offline_arguments;
+  offline_arguments.SetAllowInitialOffline(true);
+  offline_arguments.SetInitialReconnectBackoffMs(1000);
+  offline_arguments.SetMaxReconnectBackoffMs(1000);
+  auto offline_channel = grpc::CreateCustomChannel(
+      "127.0.0.1:1", grpc::InsecureChannelCredentials(), offline_arguments);
+  grpc::ClientContext offline_deadline_context;
+  offline_deadline_context.set_deadline(
+      std::chrono::system_clock::now() + std::chrono::milliseconds(30));
+  raw_response = "unchanged";
+  status = offline_channel->CallUnary("/test.Facade/Unary",
+                                      &offline_deadline_context, "request",
+                                      &raw_response);
+  assert(status.error_code() == grpc::StatusCode::DEADLINE_EXCEEDED);
+  assert(raw_response == "unchanged");
+
+  grpc::ClientContext offline_cancel_context;
+  offline_cancel_context.set_deadline(std::chrono::system_clock::now() +
+                                      std::chrono::seconds(5));
+  raw_response = "unchanged";
+  grpc::Status offline_cancel_status;
+  std::thread offline_cancel_thread([&] {
+    offline_cancel_status = offline_channel->CallUnary(
+        "/test.Facade/Unary", &offline_cancel_context, "request",
+        &raw_response);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  offline_cancel_context.TryCancel();
+  offline_cancel_thread.join();
+  assert(offline_cancel_status.error_code() ==
+         grpc::StatusCode::CANCELLED);
+  assert(raw_response == "unchanged");
 
   grpc::ClientContext abandoned_context;
   int cancelled_before_abandon = 0;
@@ -269,6 +326,24 @@ int main() {
           [&] {
             return server_state.hanging_cancelled > cancelled_before_abandon;
           });
+
+  grpc::ClientContext shutdown_context;
+  shutdown_context.set_deadline(std::chrono::system_clock::now() +
+                                std::chrono::seconds(5));
+  std::string shutdown_response = "unchanged";
+  grpc::Status shutdown_status;
+  std::thread shutdown_thread([&] {
+    shutdown_status = channel->CallUnary("/test.Facade/Hang",
+                                         &shutdown_context, "request",
+                                         &shutdown_response);
+  });
+  WaitFor(server_state.changed, server_state.mutex,
+          [&] { return server_state.hanging_started >= 5; });
+  channel->Shutdown();
+  shutdown_thread.join();
+  assert(shutdown_status.error_code() == grpc::StatusCode::UNAVAILABLE);
+  assert(shutdown_response == "unchanged");
+  channel->Wait();
 
   channel.reset();
   server.ShutdownGracefully(UINT64_C(1000000000));
