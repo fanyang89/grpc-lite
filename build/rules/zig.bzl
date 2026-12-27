@@ -45,8 +45,10 @@ def _compile(ctx):
     if kind == "c":
         if cfg.tls != "none" or cfg.gperftools or cfg.tcmalloc or cfg.tsan or cfg.ubsan:
             fail("generated C requires the cleartext release configuration")
+        if cfg.target == "native":
+            fail("generated C requires --define=portable_glibc=true for reproducible native bindings")
         args.append("-ofmt=c")
-        flags = ["-Osafe", "-target", cfg.arch + "-linux-gnu"]
+        flags = ["-Osafe", "-target", cfg.target]
     # Linking host DSOs makes build-lib emit a shared object even with an
     # .a output name. Static SDK consumers link OpenSSL at the final link.
     if cfg.tls == "openssl" and kind != "static":

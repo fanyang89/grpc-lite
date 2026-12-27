@@ -35,6 +35,20 @@ def _deps(_ctx):
 
 dependencies = module_extension(implementation = _deps)
 
+def _find_tool(ctx, name):
+    tool = ctx.which(name)
+    if not tool or tool.realpath.basename != "mise":
+        return tool
+
+    # A shim directory on the action PATH also intercepts unrelated commands
+    # like python3, which can reactivate a different Zig inside the sandbox.
+    candidates = ctx.execute(["/bin/bash", "-c", 'type -aP "$1"', "bash", name])
+    for path in candidates.stdout.splitlines():
+        candidate = ctx.path(path)
+        if candidate.realpath.basename != "mise":
+            return candidate
+    return None
+
 def _local_tools(ctx):
     if ctx.os.name != "linux" or ctx.os.arch not in ["amd64", "x86_64", "aarch64", "arm64"]:
         fail("The Bazel build currently requires Linux x86_64 or ARM64")
@@ -50,7 +64,7 @@ def _local_tools(ctx):
     # A version string can survive an in-place toolchain replacement.
     binaries = []
     for key in ["zig", "cmake", "ninja", "protoc"]:
-        tool = ctx.which(key)
+        tool = _find_tool(ctx, key)
         if not tool:
             if key == "protoc":
                 continue

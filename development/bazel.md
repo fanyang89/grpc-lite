@@ -67,6 +67,8 @@ No repository caller of `dep.artifact()` was found.
   snapshot that omits both tracked Zig entry points. It builds and runs the
   raw application and checks that the generated entry point changed too.
 - [Local tools](../build/rules/repositories.bzl) validate mise versions.
+  Run Bazel through `mise exec --` so the pinned executables are on `PATH`.
+  Tool discovery skips mise shims to keep sandboxed commands on those versions.
   The Zig installation, host sysroot, system `protoc`, shell utilities and
   OpenSSL installation are local inputs. Use `PKG_CONFIG_PATH` for an
   alternate libssl. Keep shared cache uploads disabled. Tool binaries,
@@ -248,7 +250,10 @@ GRPC_LITE_BUILD_SYSTEM=bazel mise run test-consumer-cmake-c
 ```
 
 The packaging script passes stable Git provenance to `//dist:transpiled_c`
-using `--workspace_status_command=build/rules/dist_status.sh`. Each run of
+using `--workspace_status_command=build/rules/dist_status.sh`. Direct builds
+of `//dist:transpiled_c` and `//:runtime_c` also require
+`--define=portable_glibc=true` so C bindings use the release target rather
+than the CPU features of whichever core runs `zig translate-c`. Each run of
 the reproducibility check uses two separate Bazel output bases. The offline
 CMake consumer needs the existing Docker or isolated-runner setup. A dirty
 manifest is suitable only for local validation.

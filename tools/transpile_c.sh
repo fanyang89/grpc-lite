@@ -45,8 +45,9 @@ else
             fi
             (
                 cd "$project_root"
+                # translate-c must see the same CPU features on every host core.
                 bazel "${startup[@]}" build --workspace_status_command=build/rules/dist_status.sh \
-                    "${options[@]}" --symlink_prefix="$prefix" //dist:transpiled_c
+                    --define=portable_glibc=true "${options[@]}" --symlink_prefix="$prefix" //dist:transpiled_c
             )
             tree="${prefix}bin/dist/transpiled_c"
             if [[ ! "$tree" -ef "$output_dir" ]]; then

@@ -190,7 +190,7 @@
   "moduleExtensions": {
     "//:build/rules/repositories.bzl%dependencies": {
       "general": {
-        "bzlTransitiveDigest": "o6J6MFHACL/VczpuHwmmjL5G/fQT6uCHB1UzctoRDzs=",
+        "bzlTransitiveDigest": "1Pk/wLMHLCXbUMlDdP5UudZXhkyVtbxJyklwhejM01k=",
         "usagesDigest": "w38x4V9fjpZDgFFcLgbV1oc9OX1XNZm/ZdHvk/XOtpI=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
