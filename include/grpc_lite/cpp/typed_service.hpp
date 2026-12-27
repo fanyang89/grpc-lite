@@ -39,9 +39,9 @@ class TypedCallState {
   Error SendInitialMetadata(const Metadata* metadata, Compression compression) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (terminal_ || finish_submitted_) return Error(ErrorCode::Closed);
-    if (initial_metadata_sent_) return Error(ErrorCode::InvalidState);
+    if (initial_compression_) return Error(ErrorCode::InvalidState);
     const Error error = call_.SendInitialMetadata(metadata, compression);
-    if (error.ok()) initial_metadata_sent_ = true;
+    if (error.ok()) initial_compression_ = compression;
     return error;
   }
 
@@ -50,7 +50,14 @@ class TypedCallState {
     if (terminal_ || finish_submitted_) return Error(ErrorCode::Closed);
     const Error metadata_error = EnsureInitialMetadata(compression);
     if (!metadata_error.ok()) return metadata_error;
-    const Error error = call_.Send(payload, compression);
+    Error error = call_.Send(payload, compression);
+    // The C API maps unsupported gzip to InvalidArgument. Only retry a
+    // rejected send if gzip was requested with the initial metadata.
+    if (error.code() == ErrorCode::InvalidArgument &&
+        initial_compression_ == Compression::Gzip &&
+        compression == Compression::Gzip) {
+      error = call_.Send(payload, Compression::Identity);
+    }
     if (error.code() == ErrorCode::WouldBlock) writable_ = false;
     return error;
   }
@@ -146,9 +153,9 @@ class TypedCallState {
 
  private:
   Error EnsureInitialMetadata(Compression compression) {
-    if (initial_metadata_sent_) return {};
+    if (initial_compression_) return {};
     const Error error = call_.SendInitialMetadata(nullptr, compression);
-    if (error.ok()) initial_metadata_sent_ = true;
+    if (error.ok()) initial_compression_ = compression;
     return error;
   }
 
@@ -162,7 +169,7 @@ class TypedCallState {
   bool cancelled_ = false;
   bool terminal_ = false;
   bool finish_submitted_ = false;
-  bool initial_metadata_sent_ = false;
+  std::optional<Compression> initial_compression_;
   std::optional<ServerTerminalReason> terminal_reason_;
 };
 

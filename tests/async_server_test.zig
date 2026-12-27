@@ -420,3 +420,190 @@ test "terminal notification unwinds blocked server send and receive tasks" {
         try std.testing.expectEqual(@as(usize, 0), server.activeCalls());
     }
 }
+
+fn appendRawFrame(
+    wire: *std.ArrayList(u8),
+    frame_type: u8,
+    flags: u8,
+    stream_id: u32,
+    payload: []const u8,
+) !void {
+    try wire.appendSlice(allocator, &.{
+        @intCast(payload.len >> 16),
+        @intCast(payload.len >> 8),
+        @intCast(payload.len),
+        frame_type,
+        flags,
+        @intCast((stream_id >> 24) & 0x7f),
+        @intCast(stream_id >> 16),
+        @intCast(stream_id >> 8),
+        @intCast(stream_id),
+    });
+    try wire.appendSlice(allocator, payload);
+}
+
+fn appendRawHeader(block: *std.ArrayList(u8), name: []const u8, value: []const u8) !void {
+    try block.append(allocator, 0);
+    try block.append(allocator, @intCast(name.len));
+    try block.appendSlice(allocator, name);
+    try block.append(allocator, @intCast(value.len));
+    try block.appendSlice(allocator, value);
+}
+
+const RawHttp2Response = struct {
+    messages: std.ArrayList([]u8) = .empty,
+    saw_trailers: bool = false,
+    saw_reset: bool = false,
+
+    fn deinit(self: *RawHttp2Response) void {
+        for (self.messages.items) |message| allocator.free(message);
+        self.messages.deinit(allocator);
+    }
+};
+
+fn rawHttp2CallWithoutGzip(port: u16, path: []const u8, body: []const u8) !RawHttp2Response {
+    var header_block: std.ArrayList(u8) = .empty;
+    defer header_block.deinit(allocator);
+    try header_block.appendSlice(allocator, &.{ 0x83, 0x86, 0x04 });
+    try header_block.append(allocator, @intCast(path.len));
+    try header_block.appendSlice(allocator, path);
+    try header_block.appendSlice(allocator, &.{ 0x01, 0x09 });
+    try header_block.appendSlice(allocator, "localhost");
+    try appendRawHeader(&header_block, "content-type", "application/grpc");
+    try appendRawHeader(&header_block, "x-request", "raw");
+
+    var wire: std.ArrayList(u8) = .empty;
+    defer wire.deinit(allocator);
+    try wire.appendSlice(allocator, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n");
+    try appendRawFrame(&wire, 4, 0, 0, &.{}); // SETTINGS
+    try appendRawFrame(&wire, 1, 4, 1, header_block.items); // HEADERS, END_HEADERS
+    var frame_payload: std.ArrayList(u8) = .empty;
+    defer frame_payload.deinit(allocator);
+    try frame_payload.appendSlice(allocator, &.{
+        0,
+        @intCast(body.len >> 24),
+        @intCast(body.len >> 16),
+        @intCast(body.len >> 8),
+        @intCast(body.len),
+    });
+    try frame_payload.appendSlice(allocator, body);
+    try appendRawFrame(&wire, 0, 1, 1, frame_payload.items); // DATA, END_STREAM
+
+    const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", port);
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    const socket = try address.connect(io, .{ .mode = .stream, .timeout = .none });
+    defer socket.close(io);
+    var write_buffer: [512]u8 = undefined;
+    var writer = socket.writer(io, &write_buffer);
+    writer.interface.writeAll(wire.items) catch |err| return writer.err orelse err;
+    writer.interface.flush() catch |err| return writer.err orelse err;
+
+    var response: RawHttp2Response = .{};
+    errdefer response.deinit();
+    var raw_data: std.ArrayList(u8) = .empty;
+    defer raw_data.deinit(allocator);
+    var pending: std.ArrayList(u8) = .empty;
+    defer pending.deinit(allocator);
+    var parsed: usize = 0;
+    var read_buffer: [2048]u8 = undefined;
+    for (0..100) |_| {
+        if (response.saw_trailers or response.saw_reset) break;
+        var poll_fds = [_]std.posix.pollfd{.{
+            .fd = socket.socket.handle,
+            .events = std.posix.POLL.IN,
+            .revents = 0,
+        }};
+        if (try std.posix.poll(&poll_fds, 5000) == 0) return error.TestTimeout;
+        const length = try std.posix.read(socket.socket.handle, &read_buffer);
+        if (length == 0) break;
+        try pending.appendSlice(allocator, read_buffer[0..length]);
+        while (parsed + 9 <= pending.items.len) {
+            const payload_length = (@as(usize, pending.items[parsed]) << 16) |
+                (@as(usize, pending.items[parsed + 1]) << 8) |
+                @as(usize, pending.items[parsed + 2]);
+            const end = parsed + 9 + payload_length;
+            if (end > pending.items.len) break;
+            const frame_type = pending.items[parsed + 3];
+            const flags = pending.items[parsed + 4];
+            const stream_id = (@as(u32, pending.items[parsed + 5] & 0x7f) << 24) |
+                (@as(u32, pending.items[parsed + 6]) << 16) |
+                (@as(u32, pending.items[parsed + 7]) << 8) |
+                pending.items[parsed + 8];
+            const payload = pending.items[parsed + 9 .. end];
+            if (stream_id == 1) {
+                switch (frame_type) {
+                    0 => try raw_data.appendSlice(allocator, payload),
+                    1 => response.saw_trailers = flags & 1 != 0,
+                    3 => response.saw_reset = true,
+                    else => {},
+                }
+            }
+            parsed = end;
+        }
+    }
+
+    var offset: usize = 0;
+    while (offset + 5 <= raw_data.items.len) {
+        const compressed = raw_data.items[offset];
+        if (compressed != 0) return error.UnexpectedCompression;
+        const payload_length = (@as(usize, raw_data.items[offset + 1]) << 24) |
+            (@as(usize, raw_data.items[offset + 2]) << 16) |
+            (@as(usize, raw_data.items[offset + 3]) << 8) |
+            raw_data.items[offset + 4];
+        if (offset + 5 + payload_length > raw_data.items.len) return error.TruncatedMessage;
+        const payload = try allocator.dupe(u8, raw_data.items[offset + 5 .. offset + 5 + payload_length]);
+        errdefer allocator.free(payload);
+        try response.messages.append(allocator, payload);
+        offset += 5 + payload_length;
+    }
+    try std.testing.expectEqual(raw_data.items.len, offset);
+    return response;
+}
+
+test "async unary and streaming fall back to identity when client lacks gzip acceptance" {
+    // The raw peer blocks in poll; handler tasks need an independent executor.
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    const io = threaded.io();
+    var unary_handler: Unary = .{};
+    const StreamHandler = struct {
+        fn invoke(_: ?*anyopaque, call: *rpc.ServerCall) !void {
+            try call.sendInitialMetadata(&.{}, .gzip);
+            try call.send("stream-one", .{ .compression = .gzip });
+            try call.send("stream-two", .{ .compression = .gzip });
+            while (try call.receive(allocator)) |value| {
+                var message = value;
+                message.deinit();
+            }
+            try call.finish(.ok, &.{});
+        }
+    };
+    var server = try rpc.Server.init(allocator, io, .{});
+    defer server.deinit();
+    try server.registerUnary(method, rpc.UnaryHandler.bind(Unary, &unary_handler, Unary.invoke));
+    try server.registerStream("/test.Task/FallbackStream", .{ .invoke_fn = StreamHandler.invoke });
+    try server.start();
+    const port = try server.port();
+    {
+        var response = try rawHttp2CallWithoutGzip(port, method, "fallback");
+        defer response.deinit();
+        try std.testing.expect(response.saw_trailers);
+        try std.testing.expect(!response.saw_reset);
+        try std.testing.expectEqual(@as(usize, 1), response.messages.items.len);
+        try std.testing.expectEqualStrings("fallback", response.messages.items[0]);
+    }
+    {
+        var response = try rawHttp2CallWithoutGzip(port, "/test.Task/FallbackStream", "request");
+        defer response.deinit();
+        try std.testing.expect(response.saw_trailers);
+        try std.testing.expect(!response.saw_reset);
+        try std.testing.expectEqual(@as(usize, 2), response.messages.items.len);
+        try std.testing.expectEqualStrings("stream-one", response.messages.items[0]);
+        try std.testing.expectEqualStrings("stream-two", response.messages.items[1]);
+    }
+    server.shutdown();
+    server.wait();
+    try std.testing.expectEqual(@as(usize, 0), server.activeCalls());
+}

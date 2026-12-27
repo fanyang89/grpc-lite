@@ -67,10 +67,13 @@ pub const Call = struct {
     }
 
     /// Copies bytes into the transport, suspending when outbound capacity is full.
+    /// A gzip message falls back to identity when the client did not accept gzip;
+    /// an explicit negotiation mismatch remains an error.
     pub fn send(self: *Call, payload: []const u8, options: grpc.StreamSendOptions) !void {
         const state = self.state;
         try state.enter(.send);
         defer state.leave(.send);
+        var effective = options;
         while (true) {
             try self.io().checkCancel();
             state.lock();
@@ -79,7 +82,12 @@ pub const Call = struct {
                 return err;
             };
             state.writable.reset();
-            state.raw.send(payload, options) catch |err| {
+            state.raw.send(payload, effective) catch |err| {
+                if (err == error.CompressionNotAccepted and effective.compression == .gzip) {
+                    state.unlock();
+                    effective.compression = .identity;
+                    continue;
+                }
                 state.unlock();
                 if (err != error.WouldBlock) return err;
                 try state.writable.wait(self.io());

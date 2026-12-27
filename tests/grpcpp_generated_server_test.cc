@@ -3,8 +3,15 @@
 #include <grpc_lite/grpc_lite.hpp>
 #include <grpcpp/grpcpp.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -355,6 +362,163 @@ void WaitUntil(const std::function<bool()>& predicate) {
   assert(predicate());
 }
 
+struct RawHttp2Response {
+  std::vector<std::string> messages;
+  bool saw_trailers = false;
+  bool saw_reset = false;
+};
+
+void AppendRawFrame(std::string* wire, std::uint8_t type, std::uint8_t flags,
+                    std::uint32_t stream_id, const std::string& payload) {
+  wire->push_back(static_cast<char>((payload.size() >> 16) & 0xff));
+  wire->push_back(static_cast<char>((payload.size() >> 8) & 0xff));
+  wire->push_back(static_cast<char>(payload.size() & 0xff));
+  wire->push_back(static_cast<char>(type));
+  wire->push_back(static_cast<char>(flags));
+  wire->push_back(static_cast<char>((stream_id >> 24) & 0x7f));
+  wire->push_back(static_cast<char>((stream_id >> 16) & 0xff));
+  wire->push_back(static_cast<char>((stream_id >> 8) & 0xff));
+  wire->push_back(static_cast<char>(stream_id & 0xff));
+  wire->append(payload);
+}
+
+void AppendRawHeader(std::string* block, const std::string& name,
+                     const std::string& value) {
+  block->push_back('\0');
+  block->push_back(static_cast<char>(name.size()));
+  block->append(name);
+  block->push_back(static_cast<char>(value.size()));
+  block->append(value);
+}
+
+RawHttp2Response RawHttp2CallWithoutGzip(std::uint32_t port,
+                                         const std::string& path,
+                                         const std::string& body,
+                                         const std::string& extra_name = {},
+                                         const std::string& extra_value = {}) {
+  std::string headers;
+  headers.push_back(static_cast<char>(0x83));
+  headers.push_back(static_cast<char>(0x86));
+  headers.push_back(static_cast<char>(0x04));
+  headers.push_back(static_cast<char>(path.size()));
+  headers.append(path);
+  headers.push_back(static_cast<char>(0x01));
+  headers.push_back(static_cast<char>(0x09));
+  headers.append("localhost");
+  AppendRawHeader(&headers, "content-type", "application/grpc");
+  if (!extra_name.empty()) {
+    AppendRawHeader(&headers, extra_name, extra_value);
+  }
+
+  std::string wire = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+  AppendRawFrame(&wire, 4, 0, 0, {});
+  AppendRawFrame(&wire, 1, 4, 1, headers);
+  std::string frame;
+  frame.push_back('\0');
+  frame.push_back(static_cast<char>((body.size() >> 24) & 0xff));
+  frame.push_back(static_cast<char>((body.size() >> 16) & 0xff));
+  frame.push_back(static_cast<char>((body.size() >> 8) & 0xff));
+  frame.push_back(static_cast<char>(body.size() & 0xff));
+  frame.append(body);
+  AppendRawFrame(&wire, 0, 1, 1, frame);
+
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  assert(fd >= 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(static_cast<std::uint16_t>(port));
+  assert(inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1);
+  assert(connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) ==
+         0);
+  std::size_t written = 0;
+  while (written < wire.size()) {
+    const ssize_t count =
+        send(fd, wire.data() + written, wire.size() - written, 0);
+    if (count < 0 && errno == EINTR) continue;
+    assert(count > 0);
+    written += static_cast<std::size_t>(count);
+  }
+
+  RawHttp2Response response;
+  std::string pending;
+  std::string data;
+  for (int iteration = 0;
+       iteration < 100 && !response.saw_trailers && !response.saw_reset;
+       ++iteration) {
+    pollfd descriptor{fd, POLLIN, 0};
+    const int ready = poll(&descriptor, 1, 5000);
+    assert(ready > 0);
+    char buffer[4096];
+    const ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
+    if (count <= 0) break;
+    pending.append(buffer, static_cast<std::size_t>(count));
+    std::size_t parsed = 0;
+    while (parsed + 9 <= pending.size()) {
+      const std::size_t payload_length =
+          (static_cast<std::size_t>(
+               static_cast<unsigned char>(pending[parsed]))
+           << 16) |
+          (static_cast<std::size_t>(
+               static_cast<unsigned char>(pending[parsed + 1]))
+           << 8) |
+          static_cast<std::size_t>(
+              static_cast<unsigned char>(pending[parsed + 2]));
+      if (parsed + 9 + payload_length > pending.size()) break;
+      const std::uint8_t frame_type =
+          static_cast<std::uint8_t>(pending[parsed + 3]);
+      const std::uint8_t flags =
+          static_cast<std::uint8_t>(pending[parsed + 4]);
+      const std::uint32_t stream_id =
+          (static_cast<std::uint32_t>(
+               static_cast<unsigned char>(pending[parsed + 5]) &
+               0x7f)
+           << 24) |
+          (static_cast<std::uint32_t>(
+               static_cast<unsigned char>(pending[parsed + 6]))
+           << 16) |
+          (static_cast<std::uint32_t>(
+               static_cast<unsigned char>(pending[parsed + 7]))
+           << 8) |
+          static_cast<std::uint32_t>(
+              static_cast<unsigned char>(pending[parsed + 8]));
+      if (stream_id == 1) {
+        if (frame_type == 0) {
+          data.append(pending, parsed + 9, payload_length);
+        } else if (frame_type == 1 && (flags & 1) != 0) {
+          response.saw_trailers = true;
+        } else if (frame_type == 3) {
+          response.saw_reset = true;
+        }
+      }
+      parsed += 9 + payload_length;
+    }
+    pending.erase(0, parsed);
+  }
+  close(fd);
+
+  std::size_t offset = 0;
+  while (offset + 5 <= data.size()) {
+    assert(static_cast<unsigned char>(data[offset]) == 0);
+    const std::size_t payload_length =
+        (static_cast<std::size_t>(
+             static_cast<unsigned char>(data[offset + 1]))
+         << 24) |
+        (static_cast<std::size_t>(
+             static_cast<unsigned char>(data[offset + 2]))
+         << 16) |
+        (static_cast<std::size_t>(
+             static_cast<unsigned char>(data[offset + 3]))
+         << 8) |
+        static_cast<std::size_t>(
+            static_cast<unsigned char>(data[offset + 4]));
+    assert(offset + 5 + payload_length <= data.size());
+    response.messages.emplace_back(data.data() + offset + 5, payload_length);
+    offset += 5 + payload_length;
+  }
+  assert(offset == data.size());
+  return response;
+}
+
 void TestSynchronousService() {
   grpc_lite::ServerOptions server_options;
   server_options.max_message_size = 32768;
@@ -491,6 +655,47 @@ void TestSynchronousService() {
   assert(restarted_server.Start().ok());
   restarted_server.ShutdownGracefully(UINT64_C(1000000000));
   restarted_server.Wait();
+}
+
+void TestSynchronousGzipFallback() {
+  grpc_lite::Server server;
+  assert(grpc_lite::Server::Create({}, &server).ok());
+  QueueExecutor executor;
+  SynchronousService service;
+  grpc_lite::SynchronousServiceOptions options;
+  options.response_compression = grpc_lite::Compression::Gzip;
+  auto adapter = service.CreateEventService(executor, options);
+  assert(adapter->Register(server).ok());
+  assert(server.Start().ok());
+  std::uint32_t port = 0;
+  assert(server.Port(&port).ok());
+
+  RawHttp2Response unary;
+  std::thread unary_client([&] {
+    unary = RawHttp2CallWithoutGzip(port, "/demo.EchoService/Echo", "sync",
+                                    "x-request", "metadata");
+  });
+  executor.WaitForTask();
+  executor.RunOne();
+  unary_client.join();
+  assert(!unary.saw_reset);
+  assert(unary.saw_trailers);
+  assert((unary.messages == std::vector<std::string>{"sync response"}));
+
+  RawHttp2Response bidi;
+  std::thread bidi_client([&] {
+    bidi = RawHttp2CallWithoutGzip(port, "/demo.EchoService/BidiStream",
+                                   "bidi");
+  });
+  executor.WaitForTask();
+  executor.RunOne();
+  bidi_client.join();
+  assert(!bidi.saw_reset);
+  assert(bidi.saw_trailers);
+  assert((bidi.messages == std::vector<std::string>{"bidi response"}));
+
+  server.ShutdownGracefully(UINT64_C(1000000000));
+  server.Wait();
 }
 
 void TestSynchronousErrors() {
@@ -739,6 +944,7 @@ int main() {
   partial_server.ShutdownGracefully(UINT64_C(1000000000));
   partial_server.Wait();
   TestSynchronousService();
+  TestSynchronousGzipFallback();
   TestSynchronousErrors();
   return 0;
 }
