@@ -2,8 +2,50 @@
 
 load("@grpc_tools//:tools.bzl", "TOOLS_PATH", "VERSIONS")
 load("@grpc_tools//:openssl.bzl", "OPENSSL")
+load("//:build/defs/features.bzl", "OPTIMIZATIONS", "configuration")
 
 TOOLS = {}
+
+_TSAN_DRIVER = attr.label(default = "//:build/rules/tsan_runtime.sh", allow_single_file = True)
+
+def _tsan_runtime_impl(ctx):
+    cfg = configuration(ctx)
+    if not cfg.tsan:
+        return [DefaultInfo(files = depset())]
+    seed = ctx.actions.declare_file(ctx.label.name + ".tar")
+    ctx.actions.run(
+        executable = "/bin/bash",
+        arguments = [ctx.file._driver.path, "prepare", seed.path, cfg.target, OPTIMIZATIONS[cfg.optimize][0]],
+        inputs = [ctx.file._driver],
+        outputs = [seed],
+        env = action_env(ctx),
+        mnemonic = "GrpcTsanRuntime",
+        progress_message = "Preparing Zig TSan runtime for " + cfg.target,
+    )
+    return [DefaultInfo(files = depset([seed]))]
+
+tsan_runtime = rule(
+    implementation = _tsan_runtime_impl,
+    attrs = {"_driver": _TSAN_DRIVER},
+)
+
+# The runtime is a target library, not a host tool. Keep the consumer's
+# configuration so portable GNU and native TLS builds get distinct inputs.
+TSAN_ATTRS = {
+    "_tsan_driver": _TSAN_DRIVER,
+    "_tsan_runtime": attr.label(default = "//:tsan_runtime"),
+}
+
+def tsan_compile(ctx, args, inputs, binary, mnemonic):
+    seed = ctx.files._tsan_runtime[0]
+    ctx.actions.run(
+        executable = "/bin/bash",
+        arguments = [ctx.file._tsan_driver.path, "compile", seed.path] + args,
+        inputs = inputs + [ctx.file._tsan_driver, seed],
+        outputs = [binary],
+        env = action_env(ctx),
+        mnemonic = mnemonic,
+    )
 
 def _helper_impl(ctx):
     seed = ctx.actions.declare_directory(ctx.label.name + ".seed")

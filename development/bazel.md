@@ -106,6 +106,62 @@ The seed contains no downloaded packages. Every unpack action still runs
 `zig fetch` and compares the pinned content hash. Recheck the cache
 layout in `build/rules/zig_helper.sh` when upgrading Zig.
 
+### ThreadSanitizer runtime
+
+Each TSan executable previously rebuilt Zig's sanitizer and C++ runtime
+libraries in its own sandbox. `//:tsan_runtime` now compiles a small C
+program once per target and optimization mode. Its `GrpcTsanRuntime`
+action archives Zig 0.17's `b` and `h` metadata and final runtime archives.
+The explicit Linux GNU target also needs `Scrt1.o` and glibc link stubs.
+Cleartext TSan selects that target; TLS uses the native ABI. The action
+does not need TLS headers, project sources or package downloads.
+
+Zig executables and SDK tests that link TSan unpack the archive into
+separate temporary caches. Zig still compiles and links the programs with
+`-fsanitize-thread` and `-fno-omit-frame-pointer`. Static library builds
+and the SDK-free C++ stub retain their existing commands. Configurations
+without TSan have no runtime preparation action. Recheck the archive
+layout when changing the pinned Zig version.
+
+Request the archive explicitly in the regression check because a disk
+cache hit on a final executable can skip materializing intermediate files:
+
+```sh
+bazel test --nocache_test_results --config=tsan --test_timeout=30 //:core //:async //:raw_consumer
+bash build/check_tsan_runtime.sh clear
+bazel test --nocache_test_results --config=openssl --config=tsan --test_timeout=30 //:core //:raw_consumer
+bash build/check_tsan_runtime.sh openssl
+```
+
+The check links a new program in an isolated cache, rejects regenerated
+TSan object files and verifies the runtime symbol in Zig, C and C++ tests.
+
+Local Linux x86_64 comparison against `c9918d7`, one sequential pair
+with prepared dependencies, system protoc, fresh output bases and CPU
+affinity restricted to four logical CPUs (`taskset -c 0-3`). Both ran
+the cleartext command above in Bazel batch mode with `--disk_cache=`,
+`--remote_cache=` and `--remote_executor=`. A separate verification run
+used other CPUs on the same host during part of the comparison.
+
+| Cold TSan build and tests | Before | With runtime reuse |
+| --- | ---: | ---: |
+| Wall time | 524.88 s | 181.99 s |
+| User + system CPU | 1997.22 s | 663.02 s |
+| Critical path | 196.18 s | 123.40 s |
+| Tests executed and passed | 24 | 24 |
+
+The execution logs had identical test labels and no cache hits. One
+37.4 s preparation action supplied a 38 MiB archive to 22 compile actions.
+Local wall time fell 65.3%; hosted CI savings remain unmeasured. Separate
+OpenSSL and mbedTLS TSan runs passed 19/19 each. Disassembly of core,
+raw consumer and C/C++ smoke binaries showed TSan memory access calls.
+
+Three subsequent warm `mise run check` runs took 258.59, 277.79 and
+318.50 s (median 277.79 s), with 600, 595 and 595 disk hits. All three
+executed 244 Bazel tests and passed the consumer, reproducibility and
+HTTP/2 checks. The main job took 97.9–99.2 s. The independent raw Zig
+consumer determined wall time in each run (256.0–315.7 s).
+
 The cache check creates a new snapshot and output base per round. It
 compares the raw Debug C SDK (`//sdk:c`) with the optional Zig checkout
 reference (`zig build install-c-sdk -Dprotobuf=false`). Both start with

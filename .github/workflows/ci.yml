@@ -347,6 +347,10 @@ jobs:
         if: matrix.suite == 'tsan'
         run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=tsan --test_timeout=30 //:core //:raw_consumer
 
+      - name: Check native TSan runtime reuse
+        if: matrix.suite == 'tsan'
+        run: bash build/check_tsan_runtime.sh ${{ matrix.config }}
+
       - name: Run TLS UndefinedBehaviorSanitizer tests
         if: matrix.suite == 'ubsan'
         run: bazel test --nocache_test_results --config=${{ matrix.config }} --config=ubsan //:core //:raw_consumer
@@ -414,6 +418,10 @@ jobs:
 
       - name: Test instrumented raw consumer
         run: bazel test --nocache_test_results --config=${{ matrix.config }} //:raw_consumer
+
+      - name: Check portable TSan runtime reuse
+        if: matrix.config == 'tsan'
+        run: bash build/check_tsan_runtime.sh clear
 
   interop:
     needs: dependencies
