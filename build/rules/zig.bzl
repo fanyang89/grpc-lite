@@ -6,7 +6,7 @@ load("//:build/defs/native.bzl", "NATIVE")
 load("//:build/defs/sources.bzl", "VERSION")
 load("//:build/defs/targets.bzl", "RAW", "programs")
 load("//:build/rules/native.bzl", "NativeInfo")
-load("//:build/rules/tools.bzl", "action_env", "openssl_flags")
+load("//:build/rules/tools.bzl", "TSAN_ATTRS", "action_env", "openssl_flags", "tsan_compile")
 
 def _options(ctx, inputs, name, contents):
     out = ctx.actions.declare_file(ctx.label.name + ".options/" + name + ".zig")
@@ -133,14 +133,17 @@ pub const debug_cancel = false;
     if kind == "c":
         # Match the single CPU used by the release generator.
         command = ["python3", "-c", "import os,sys; os.sched_setaffinity(0,{min(os.sched_getaffinity(0))}); os.execvp('zig',['zig',*sys.argv[1:]])"]
-    ctx.actions.run(
-        executable = "/usr/bin/env",
-        arguments = command + args,
-        inputs = inputs,
-        outputs = [binary],
-        env = action_env(ctx),
-        mnemonic = "GrpcZig",
-    )
+    if cfg.tsan and not lib:
+        tsan_compile(ctx, args, inputs, binary, "GrpcZig")
+    else:
+        ctx.actions.run(
+            executable = "/usr/bin/env",
+            arguments = command + args,
+            inputs = inputs,
+            outputs = [binary],
+            env = action_env(ctx),
+            mnemonic = "GrpcZig",
+        )
     if kind == "static":
         ctx.actions.run(
             executable = "/bin/bash",
@@ -167,8 +170,8 @@ _ATTRS = {
 }
 
 _zig_lib = rule(implementation = _compile, attrs = _ATTRS)
-_zig_bin = rule(implementation = _compile, attrs = _ATTRS, executable = True)
-_zig_test = rule(implementation = _compile, attrs = _ATTRS, test = True)
+_zig_bin = rule(implementation = _compile, attrs = dict(_ATTRS, **TSAN_ATTRS), executable = True)
+_zig_test = rule(implementation = _compile, attrs = dict(_ATTRS, **TSAN_ATTRS), test = True)
 
 def _target(name, main = None, imports = [], kind = "exe", run = False, tags = [], coverage_binary = False):
     packages = [":nanozlog_tree", ":zeit_tree"]

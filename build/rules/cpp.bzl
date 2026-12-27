@@ -2,7 +2,7 @@
 
 load("//:build/defs/features.bzl", "OPTIMIZATIONS", "configuration")
 load("//:build/defs/targets.bzl", "sdk_tests")
-load("//:build/rules/tools.bzl", "TOOLS", "action_env", "openssl_flags")
+load("//:build/rules/tools.bzl", "TOOLS", "TSAN_ATTRS", "action_env", "openssl_flags", "tsan_compile")
 
 _OPT = {name: "-O" + mode for name, (mode, _) in OPTIMIZATIONS.items()}
 
@@ -85,7 +85,7 @@ def _sdk_test_impl(ctx):
     cpp = src.extension == "cc"
     inputs = [src] + ctx.files.headers
     flags = ["-std=c++17" if cpp else "-std=c11", "-Wall", "-Wextra", "-Werror"]
-    args = ["compile", "build-exe", _OPT[cfg.optimize], "-femit-bin=" + binary.path, "-Iinclude", "-lc"]
+    args = ["build-exe", _OPT[cfg.optimize], "-femit-bin=" + binary.path, "-Iinclude", "-lc"]
     if cfg.target != "native":
         args.extend(["-target", cfg.target])
     if cpp or (sdk and (cfg.gperftools or cfg.tcmalloc)):
@@ -110,14 +110,17 @@ def _sdk_test_impl(ctx):
         args.extend(["-Itests/codegen", "-I" + generated.path])
         sources.append(generated.path + "/cpp_codegen.grpc.pb.cc")
     args.extend(["-cflags"] + flags + ctx.attr.copts + ["--"] + sources)
-    _run(ctx, "GrpcSdkTestCompile", inputs, binary, args)
+    if cfg.tsan and sdk:
+        tsan_compile(ctx, args, inputs, binary, "GrpcSdkTestCompile")
+    else:
+        _run(ctx, "GrpcSdkTestCompile", inputs, binary, ["compile"] + args)
     return [DefaultInfo(executable = binary, runfiles = ctx.runfiles(files = [ctx.file._supp] if cfg.tsan else []))]
 
 _sdk_test = rule(
     implementation = _sdk_test_impl,
     test = True,
     attrs = dict(
-        TOOLS,
+        dict(TOOLS, **TSAN_ATTRS),
         _driver = _DRIVER,
         _supp = attr.label(default = "//:tools/tsan.supp", allow_single_file = True),
         src = attr.label(allow_single_file = [".c", ".cc"], mandatory = True),
