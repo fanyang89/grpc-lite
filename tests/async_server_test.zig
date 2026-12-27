@@ -562,6 +562,34 @@ fn rawHttp2CallWithoutGzip(port: u16, path: []const u8, body: []const u8) !RawHt
     return response;
 }
 
+test "async explicit identity rejects gzip when client lacks gzip acceptance" {
+    const path = "/test.Task/IdentityStream";
+    const Handler = struct {
+        fn invoke(_: ?*anyopaque, call: *rpc.ServerCall) !void {
+            while (try call.receive(allocator)) |value| {
+                var message = value;
+                message.deinit();
+            }
+            try call.sendInitialMetadata(&.{}, .identity);
+            try std.testing.expectError(error.CompressionNotAccepted, call.send("gzip", .{ .compression = .gzip }));
+            try call.send("identity", .{});
+            try call.finish(.ok, &.{});
+        }
+    };
+    var threaded = std.Io.Threaded.init(allocator, .{});
+    defer threaded.deinit();
+    var server = try rpc.Server.init(allocator, threaded.io(), .{});
+    defer server.deinit();
+    try server.registerStream(path, .{ .invoke_fn = Handler.invoke });
+    try server.start();
+    var response = try rawHttp2CallWithoutGzip(try server.port(), path, "request");
+    defer response.deinit();
+    try std.testing.expect(response.saw_trailers);
+    try std.testing.expect(!response.saw_reset);
+    try std.testing.expectEqual(@as(usize, 1), response.messages.items.len);
+    try std.testing.expectEqualStrings("identity", response.messages.items[0]);
+}
+
 test "async unary and streaming fall back to identity when client lacks gzip acceptance" {
     // The raw peer blocks in poll; handler tasks need an independent executor.
     var threaded = std.Io.Threaded.init(allocator, .{});

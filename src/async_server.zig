@@ -63,12 +63,12 @@ pub const Call = struct {
         state.lock();
         defer state.unlock();
         try state.raw.sendInitialMetadata(entries, compression);
-        state.headers_sent = true;
+        state.initial_compression = compression;
     }
 
     /// Copies bytes into the transport, suspending when outbound capacity is full.
-    /// A gzip message falls back to identity when the client did not accept gzip;
-    /// an explicit negotiation mismatch remains an error.
+    /// Gzip messages fall back to identity only when initial metadata requested
+    /// gzip and the client did not accept it.
     pub fn send(self: *Call, payload: []const u8, options: grpc.StreamSendOptions) !void {
         const state = self.state;
         try state.enter(.send);
@@ -83,7 +83,9 @@ pub const Call = struct {
             };
             state.writable.reset();
             state.raw.send(payload, effective) catch |err| {
-                if (err == error.CompressionNotAccepted and effective.compression == .gzip) {
+                if (err == error.CompressionNotAccepted and
+                    state.initial_compression == .gzip and effective.compression == .gzip)
+                {
                     state.unlock();
                     effective.compression = .identity;
                     continue;
@@ -374,7 +376,7 @@ const CallState = struct {
     message: ?Message = null,
     sending: bool = false,
     receiving: bool = false,
-    headers_sent: bool = false,
+    initial_compression: ?grpc.Compression = null,
     remote_end: bool = false,
     finished: bool = false,
     terminal: bool = false,
@@ -402,9 +404,9 @@ const CallState = struct {
     }
 
     fn ensureHeaders(self: *CallState) !void {
-        if (self.headers_sent) return;
+        if (self.initial_compression != null) return;
         try self.raw.sendInitialMetadata(&.{}, .identity);
-        self.headers_sent = true;
+        self.initial_compression = .identity;
     }
 
     fn destroy(self: *CallState) void {
