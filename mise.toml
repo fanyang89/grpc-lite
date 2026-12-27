@@ -1,5 +1,6 @@
 [env]
 GRPC_LITE_BUILD_SYSTEM = "bazel"
+GRPC_LITE_SYSTEM_PROTOC = "{{ get_env(name='GRPC_LITE_SYSTEM_PROTOC', default='1') }}"
 ZIG_GLOBAL_CACHE_DIR = "{{ config_root }}/.zig-cache/dependencies"
 
 [tools]
@@ -14,8 +15,10 @@ actionlint = "1.7.12"
 
 [tasks.bootstrap]
 description = "Fetch build dependencies"
-depends = ["prepare-dependencies"]
-run = "bazel fetch //:programs //sdk:cpp //:core //:async //:consumers //dist:zig_source"
+run = [
+    "python3 tools/prepare_dependencies.py --system-protoc",
+    "bazel fetch //:programs //sdk:cpp //:core //:async //:consumers //dist:zig_source",
+]
 
 [tasks.prepare-dependencies]
 description = "Download and verify all pinned Zig dependencies, including lazy and transitive packages"
