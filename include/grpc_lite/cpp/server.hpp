@@ -143,6 +143,9 @@ class ServerStream {
     return {};
   }
 
+  // Borrowed identity, valid only during the owning callback. Does not allocate.
+  std::size_t id() const { return grpc_lite_server_stream_id(stream_); }
+
  private:
   friend class Server;
   explicit ServerStream(grpc_lite_server_stream* stream) : stream_(stream) {}

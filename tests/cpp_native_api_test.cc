@@ -397,6 +397,7 @@ void TestRoundTripRetainedStreamOwnership() {
     ServerCall call;
     assert(stream.Retain(&call).ok());
     state.started_call_id = call.id();
+    assert(stream.id() == state.started_call_id);
   };
   server_callbacks.on_message =
       [&state, &initial_metadata](grpc_lite::ServerStream& stream,
@@ -415,6 +416,7 @@ void TestRoundTripRetainedStreamOwnership() {
         ServerCall call;
         assert(stream.Retain(&call).ok());
         assert(call.id() != 0);
+        assert(stream.id() == call.id());
         assert(call.SendInitialMetadata(&initial_metadata).ok());
         return grpc_lite::ReceiveAction::Continue;
       };
@@ -423,6 +425,7 @@ void TestRoundTripRetainedStreamOwnership() {
                            const grpc_lite::ServerContext&) {
         ServerCall call;
         assert(stream.Retain(&call).ok());
+        assert(stream.id() == call.id());
         assert(call.Send(std::string("response\0bytes", 14)).ok());
         assert(call.Finish({}, &trailing_metadata).ok());
       };

@@ -692,10 +692,10 @@ class TypedMethodRegistration {
       application_handler = {};
     }
 
-    std::shared_ptr<CallState> Find(ServerStream& stream) {
-      ServerCall call;
-      if (!stream.Retain(&call).ok()) return {};
-      const std::size_t call_id = call.id();
+    std::shared_ptr<CallState> Find(const ServerStream& stream) {
+      // Stream identity is borrowed by the callback and does not allocate.
+      const std::size_t call_id = stream.id();
+      if (call_id == 0) return {};
       std::lock_guard<std::mutex> lock(mutex);
       const auto found = calls.find(call_id);
       return found == calls.end() ? nullptr : found->second;
