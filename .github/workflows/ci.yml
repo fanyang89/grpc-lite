@@ -488,7 +488,10 @@ jobs:
         if: always()
         with:
           name: interop-reports-${{ matrix.arch }}
-          path: .zig-cache/official/*.log
+          path: |
+            .zig-cache/official/*.log
+            .zig-cache/official/task/*.log
+            .zig-cache/official/task-tls/*.log
           if-no-files-found: warn
           include-hidden-files: true
           retention-days: 7
