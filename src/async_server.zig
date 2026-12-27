@@ -63,14 +63,17 @@ pub const Call = struct {
         state.lock();
         defer state.unlock();
         try state.raw.sendInitialMetadata(entries, compression);
-        state.headers_sent = true;
+        state.initial_compression = compression;
     }
 
     /// Copies bytes into the transport, suspending when outbound capacity is full.
+    /// Gzip messages fall back to identity only when initial metadata requested
+    /// gzip and the client did not accept it.
     pub fn send(self: *Call, payload: []const u8, options: grpc.StreamSendOptions) !void {
         const state = self.state;
         try state.enter(.send);
         defer state.leave(.send);
+        var effective = options;
         while (true) {
             try self.io().checkCancel();
             state.lock();
@@ -79,7 +82,14 @@ pub const Call = struct {
                 return err;
             };
             state.writable.reset();
-            state.raw.send(payload, options) catch |err| {
+            state.raw.send(payload, effective) catch |err| {
+                if (err == error.CompressionNotAccepted and
+                    state.initial_compression == .gzip and effective.compression == .gzip)
+                {
+                    state.unlock();
+                    effective.compression = .identity;
+                    continue;
+                }
                 state.unlock();
                 if (err != error.WouldBlock) return err;
                 try state.writable.wait(self.io());
@@ -370,7 +380,7 @@ const CallState = struct {
     message: ?Message = null,
     sending: bool = false,
     receiving: bool = false,
-    headers_sent: bool = false,
+    initial_compression: ?grpc.Compression = null,
     remote_end: bool = false,
     finished: bool = false,
     terminal: bool = false,
@@ -398,9 +408,9 @@ const CallState = struct {
     }
 
     fn ensureHeaders(self: *CallState) !void {
-        if (self.headers_sent) return;
+        if (self.initial_compression != null) return;
         try self.raw.sendInitialMetadata(&.{}, .identity);
-        self.headers_sent = true;
+        self.initial_compression = .identity;
     }
 
     fn destroy(self: *CallState) void {
