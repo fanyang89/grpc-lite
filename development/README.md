@@ -27,8 +27,11 @@ validation lock for the whole invocation, for example `flock -x "$VALIDATION_LOC
 
 ### Dependency downloads
 
-To use an installed `protoc` instead of downloading the pinned compiler, skip
-the full-closure `mise run bootstrap` and run `zig build -fsys=protoc` directly.
+`mise run bootstrap` skips prebuilt `protoc` downloads. Bazel uses `protoc`
+from `PATH`. Mise defaults `GRPC_LITE_SYSTEM_PROTOC` to `1` so `mise run check`
+and its isolated Zig consumer builds also use the installed compiler.
+Set `GRPC_LITE_SYSTEM_PROTOC=0` to test the pinned compiler in Zig builds.
+For direct Zig builds outside mise, run `zig build -fsys=protoc`.
 Pass the same flag to subsequent builds, for example `zig build test -fsys=protoc`.
 This selects the host tool for both Zig and C++ service code generation; other
 dependencies are still fetched as needed.
@@ -56,7 +59,7 @@ use their respective download mechanisms.
 To reuse the same verified package closure locally:
 
 ```sh
-mise run prepare-dependencies
+mise run bootstrap
 export ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache/dependencies"
 export GRPC_LITE_DEPENDENCY_CACHE="$ZIG_GLOBAL_CACHE_DIR"
 mise run test
