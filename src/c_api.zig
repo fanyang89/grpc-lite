@@ -1106,6 +1106,7 @@ fn mapServerError(err: anyerror) Error {
         error.ReceiveNotPaused,
         => .invalid_state,
         error.InvalidMethodPath,
+        error.InvalidAddress,
         error.InvalidReactorCount,
         error.InvalidMaxConnections,
         error.InvalidMaxConcurrentStreams,
@@ -2569,6 +2570,16 @@ test "C operational stats match quiescent live owners and support output prefixe
     try std.testing.expectEqual(native_server.close_forced_shutdown, server_stats.close_forced_shutdown);
     try expectOperationalOutputPrefixes(ChannelOperationalStats, grpc_lite_channel_get_operational_stats, channel_handle, channel_stats, true);
     try expectOperationalOutputPrefixes(ServerOperationalStats, grpc_lite_server_get_operational_stats, server_handle, server_stats, true);
+}
+
+test "C server start reports invalid listener literals as invalid arguments" {
+    for ([_][]const u8{ "localhost", "127.0.0.999" }) |host| {
+        const options: ServerOptions = .{ .host = view(host) };
+        var server: ?*ServerHandle = null;
+        try std.testing.expectEqual(Error.ok, grpc_lite_server_create(&options, &server));
+        defer grpc_lite_server_destroy(server);
+        try std.testing.expectEqual(Error.invalid_argument, grpc_lite_server_start(server));
+    }
 }
 
 test "C runtime channel, server validation, and method option validation" {
