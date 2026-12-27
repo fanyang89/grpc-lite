@@ -3833,6 +3833,12 @@ fn handleTransportFailure(impl: *Impl, reason: []const u8) void {
             onReadCanceled,
         );
     }
+    cancelRecoveryWrites(impl);
+    submitCloseIfReady(impl, &impl.loop);
+    scheduleDeadlineTimer(impl);
+}
+
+fn cancelRecoveryWrites(impl: *Impl) void {
     if (impl.write_queue.head) |request| {
         if (request.completion.state() == .active) {
             if (!impl.write_cancel_submitted) {
@@ -3853,8 +3859,6 @@ fn handleTransportFailure(impl: *Impl, reason: []const u8) void {
             impl.discard_writes_after_cancel = false;
         }
     }
-    submitCloseIfReady(impl, &impl.loop);
-    scheduleDeadlineTimer(impl);
 }
 
 fn canReconnect(impl: *const Impl) bool {
@@ -3944,6 +3948,7 @@ fn failConnectionCandidate(impl: *Impl, reason: []const u8) void {
             onReadCanceled,
         );
     }
+    cancelRecoveryWrites(impl);
     submitCloseIfReady(impl, &impl.loop);
 }
 
@@ -11773,8 +11778,14 @@ test "handshake write failure preserves the next DNS candidate" {
     const bytes = try impl.allocator.dupe(u8, "handshake");
     const write = try acquireWriteRequest(&impl, bytes);
     try impl.writes.put(impl.allocator, write, {});
-    impl.queued_write_bytes = bytes.len;
+    const queued = try acquireWriteRequest(&impl, try impl.allocator.dupe(u8, "next record"));
+    try impl.writes.put(impl.allocator, queued, {});
+    impl.write_queue.push(&queued.request);
+    impl.queued_write_bytes = bytes.len + queued.bytes.len;
     _ = onWrite(write, &impl.loop, undefined, undefined, .{ .slice = bytes }, error.Canceled);
+    try std.testing.expectEqual(@as(usize, 0), impl.writes.count());
+    try std.testing.expectEqual(@as(usize, 0), impl.queued_write_bytes);
+    try std.testing.expect(impl.write_queue.head == null);
     try std.testing.expectEqual(.closing, impl.connection_state);
     try std.testing.expect(!impl.reconnect_after_close and !impl.stopping_on_loop);
     try std.testing.expectEqual(@as(usize, 1), impl.resolved_addresses.len - impl.next_address);
