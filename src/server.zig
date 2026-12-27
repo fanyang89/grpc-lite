@@ -1424,9 +1424,7 @@ fn checkRetainedSendLocked(target: *Stream, options: raw_stream.SendOptions) !vo
     if (!target.streaming_active or target.finish_queued or target.transport_closed) return error.CallClosed;
     if (!target.response_headers_queued) return error.InitialMetadataRequired;
     if (options.compression == .gzip and !target.accepts_response_gzip) return error.CompressionNotAccepted;
-    if (target.streaming.?.handler.initial_metadata_mode == .explicit and
-        options.compression == .gzip and target.response_compression != .gzip)
-    {
+    if (target.response_headers_queued and options.compression == .gzip and target.response_compression != .gzip) {
         return error.ResponseCompressionNotEnabled;
     }
 }
@@ -1436,9 +1434,7 @@ fn checkBorrowedSendLocked(target: *Stream, options: raw_stream.SendOptions) !vo
     if (target.streaming.?.handler.initial_metadata_mode == .explicit and !target.response_headers_queued) {
         return error.InitialMetadataRequired;
     }
-    if (target.streaming.?.handler.initial_metadata_mode == .explicit and
-        options.compression == .gzip and target.response_compression != .gzip)
-    {
+    if (target.response_headers_queued and options.compression == .gzip and target.response_compression != .gzip) {
         return error.ResponseCompressionNotEnabled;
     }
 }
@@ -5088,6 +5084,7 @@ fn testRetainedCommandFailure(action: RetainedCommandFailureAction, fail_index: 
     target.accepts_response_gzip = true;
     target.response_gzip_requested = prior_gzip_requested;
     target.response_headers_queued = action != .initial_metadata;
+    if (action == .gzip_send) target.response_compression = .gzip;
     if (action == .initial_metadata) target.streaming.?.handler.initial_metadata_mode = .explicit;
     const control = try server.impl.shared_allocator.create(ServerCallControl);
     control.* = .{ .allocator = server.impl.shared_allocator, .server = server.impl, .target = target };
@@ -5148,7 +5145,7 @@ fn testRetainedCommandFailure(action: RetainedCommandFailureAction, fail_index: 
     try std.testing.expectEqual(headers_queued, target.response_headers_queued);
     try std.testing.expectEqual(resume_queued, target.resume_queued);
     try std.testing.expectEqual(prior_gzip_requested, target.response_gzip_requested);
-    try std.testing.expectEqual(Compression.identity, target.response_compression);
+    try std.testing.expectEqual(if (action == .gzip_send) Compression.gzip else Compression.identity, target.response_compression);
     try std.testing.expect(!target.response_headers_submitted);
     try std.testing.expect(!target.finish_queued);
     try std.testing.expect(!target.response_finished);
@@ -7833,6 +7830,8 @@ test "server streaming send rejects full and closed calls without allocation" {
     target.response_headers_queued = true;
     target.accepts_response_gzip = true;
     var control: ServerCallControl = .{ .allocator = server.impl.shared_allocator, .server = server.impl, .target = &target };
+    try std.testing.expectError(error.ResponseCompressionNotEnabled, streamSend(&target, "late", .{ .compression = .gzip }));
+    try std.testing.expectError(error.ResponseCompressionNotEnabled, serverCallSend(&control, "late", .{ .compression = .gzip }));
     target.outbound_reserved_bytes = server.impl.stream_limits.max_outbound_buffer_size;
     server.impl.operational_stats.outbound.add(target.outbound_reserved_bytes);
     const original_backing = server.coordinator.serialized_allocator.backing;
