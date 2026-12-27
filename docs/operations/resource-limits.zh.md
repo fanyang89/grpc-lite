@@ -53,7 +53,7 @@ grpc-lite 中的配额限制约束的是**已保留的工作量**，而非进程
   - 明文服务端会将就绪的 HTTP/2 输出合并为目标 `256 KiB` 的套接字写批次：将待发批次计入写高水位，并在没有更多输出时立即刷出部分批次，不会等待填满缓冲。明文输入初始使用连接内联的 `16 KiB` 缓冲；发生一次满读后，可为连接剩余生命周期分配 `64 KiB` 接收缓冲。
   - 原生 TLS 在其 `64 KiB` 输出队列中合并密文，在队列满、TLS 需要 I/O 或无法再接纳更多 HTTP/2 输出时刷出。写高水位检查在接纳下一块 HTTP/2 数据前，会同时统计已排队套接字字节与缓冲密文（已接纳的数据块仍可能略微超出水位线）。
 - **服务端所有权与超时：** 连接槽位在异步关闭至最终销毁期间持续占用。传输层流生命周期的结束独立于应用保留的 `ServerCall` 所有权，因此销毁 `Server` 前必须释放所有保留的 `ServerCall`。活跃 RPC 会解除空闲超时，请使用 RPC Deadline 约束长时间停滞的在途工作。
-- **任务服务端（`grpc_lite_async.ServerOptions.max_calls`）：** 默认跨 Reactor `1024`，包含传输终止后仍在退出的处理器；超限请求返回 `RESOURCE_EXHAUSTED`，可通过 `activeCalls()` 查看当前保留数。每个调用在传输计数之外还会占用一个解码入站消息槽位（上限 `transport.stream_limits.max_message_size`）与请求元数据副本，Unary 处理器还会在返回前保留请求。任务栈、返回消息、类型化 arena 与业务分配均不在这一计数预算内。
+- **任务服务端（`grpc_lite_async.ServerOptions.max_calls`）：** 默认跨 Reactor `1024`，包含传输终止后仍在退出的处理器；超限请求返回 `RESOURCE_EXHAUSTED`，可通过 `activeCalls()` 查看当前保留数。每个调用在传输计数之外还会占用一个解码入站消息槽位（流式上限为 `transport.stream_limits.max_message_size`，Unary 为 `transport.max_request_size`）与请求元数据副本，Unary 处理器还会在返回前保留请求。任务栈、返回消息、类型化 arena 与业务分配均不在这一计数预算内。
 
 ## 内存与所有权
 
